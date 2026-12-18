@@ -1,4 +1,6 @@
-# 2026-11-21 — Resonance 详细开发说明：应用会话、原生播放与平台边界
+# 2026-12-12 — Resonance 详细开发说明：应用会话、原生播放与平台边界
+
+2026-12-12 液态弹簧动效与平台分级液态玻璃核对（版本保持 `0.7.0 / 70`）：新增 `design/LiquidMotion.kt`、`design/LiquidGlass.kt` 与双端 `LiquidGlassPlatform.kt`，将底栏/分段/播放页三栏升级为双缘可拖起液滴指示器，按压反馈升级为非对称零重组弹簧 + 按钮偏拉跟随，迷你播放器接入竖向上拉展开、越界橡皮筋与底栏滞后退场，页面横滑与详情推入切换为承接松手速度的临界阻尼弹簧，浮层玻璃接入轻模糊镜面高光与 `Full / Blur / Flat` 三档降级（Linux 软件/无头自动 `Flat`），详见第 11 节与 [01 号记录](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md)。桌面 28 项定向原生回归与 Android Debug 编译通过。同日已重新构建 Android Release 试用包，核对了新增动效类及与上一版一致的正式证书，详见[02 号验包记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md)。真机覆盖安装与触控手感尚未实测。
 
 2026-11-21 清岚（Clearwater）界面升级、歌单导入/多选补全修复与 0.7.0 APK 核对：在 `0.7.0 / 70` 基线上，已去除红色主调并升级为 **Clearwater（清岚）** 清新色板、苹果式弹簧动效与歌词光学聚焦舞台及 Bento 排版（详见第 11 节、[DESIGN.md](../DESIGN.md) 与 [05 号记录](changes/2026-11-21-05-clearwater-fresh-ui-apple-motion-and-apk.md)）；同步修复 Android 歌单导入 `Files.getFileStore` 异常与多选批量补全未持久化/假封面占位/缺少 QQ 目录问题并优化快捷导出分享（详见第 8、9 节与 [04 号记录](changes/2026-11-21-04-fix-sync-import-and-batch-enrich.md)）。双端全量编译、36 项同步/补全回归、53 项 UI 回归与新版 `Resonance-0.7.0-release.apk`（debug 签名，16 KiB 对齐）均已通过；真机实测与正式证书签名边界见对应记录。
 
@@ -24,7 +26,7 @@
 
 2026-11-02 当前质量进度：第一批双主题/统计保护/默认 WSS、第二批原生统计/偏好顺序/错误归属、第三批全链路加载与缓冲状态已实现，并完成 MuMu 帧率实测与 Windows 真实桌面可见窗口验收；当前证据见 [OPTIMIZATION_REPORT.md](OPTIMIZATION_REPORT.md) 和变更 01–07。公网中继已上线并通过双端原生复测；跨蜂窝网络真机、多人平权控制及 2 小时长时压力验收仍待后续环境具备。PRODUCT_AUDIT 保留修改前基线，下文历史发布结果不能替代当前验收。
 
-源码核对日期：2026-11-21（Asia/Shanghai，清岚 UI 动效、歌单导入/多选补全修复及 0.7.0 APK 核对）；当前工作区版本号为 `version.properties` 设定的 **`0.7.0 / 70`**。最新核心业务重构与设备发布状态以上方对应日期记录为准，不以历史验证代替本次结果。
+源码核对日期：2026-12-12（Asia/Shanghai，液态弹簧动效、双缘液滴指示器、手势续速与平台分级液态玻璃核对）；当前工作区版本号为 `version.properties` 设定的 **`0.7.0 / 70`**。最新核心业务重构与设备发布状态以上方对应日期记录为准，不以历史验证代替本次结果。
 
 不同 AI 接手时先读本页相关章节与变更记录，再读必要源码。每个独立功能/修复必须新增带日期和具体内容的文档，见 [协作流程](AI-WORKFLOW.md)。
 
@@ -214,6 +216,8 @@ AndroidMusicAccess 共用 filesDir 锁，读取托管索引+App 曲库快照，�
 
 ## 7. 播放、音量平衡与恢复
 
+2026-11-28 耳机切歌与播放模式核对：播放器合并为单个三态模式按钮（列表循环 / 随机播放 / 单曲循环，`PlaybackPlayMode`、`nextPlaybackMode`），底层沿用 `shuffleEnabled` + `repeatMode` 持久化。共享 `resolveSkipTrackIndex` 规定随机模式下上一首与下一首均随机选择非当前曲目。Android `PlaybackService` 通过 `ResonanceSessionPlayer`（`ForwardingPlayer`）使蓝牙/线控耳机与通知栏遵循同一切歌规则并保持播放；`AndroidPlatformServices.syncQueue` 在不打断当前音频的情况下同步队列编辑；`App.kt` 收到 `activeTrackChanges` 时调用 `PlaybackStateStore.followNativeTrack`（绝不因缓冲瞬态调用 `setPlaying(false)`）；manifest 注册 `MediaButtonReceiver` 并实现 `onPlaybackResumption`。详见[耳机与助手修复记录](changes/2026-11-28-01-headset-playback-mode-and-ai-fixes.md)。
+
 2026-11-05 播放用例：`PlaybackSession` 拥有待执行文件检查及请求代次；UI state bridge 每次读取最新有效队列。删除当前曲目直接把缩减后的队列交给下一请求，清空时取消文件检查并清 PlaybackStateStore，避免迟到请求复活已删除条目。一起听控制门禁仍由该用例遵守原房间角色规则。
 
 桌面 `DesktopPcmPlayer` 以请求会话持有解码器/输出，`DesktopAudioBackend` 分离 FFmpeg 与 JavaSound。play/pause/seek/close 不在调用线程访问 native 输出；worker 每轮检查暂停，写入最多 2048 字节并按 4 字节帧对齐，零写入退让 10ms，5 秒无进展报错；结束通过有界消费检查代替无期限 drain。首次真正 PCM/写入决定准备/缓冲状态，位置由 worker 缓存；旧会话不发布当前事件。最多两个 daemon worker、一个待执行任务和两个设备槽位，核心线程空闲回收；native 驱动永久阻塞仍需平台验收，不能承诺 JVM 强制中断。FFmpeg 错误提示仅读取日志的有界尾部，完成/清理有等待期限。
@@ -385,6 +389,12 @@ Android 权限：音频/SAF、网络、粗定位、通知、媒体前台服务�
 
 ## 11. UI、封面与悬浮歌词
 
+2026-12-12 液态动效与玻璃材质核对（0.7.0 / 70）：新增 `design/LiquidMotion.kt` 统一弹簧令牌（`PressDown` 990/0.90、`PressRelease` 320/0.60、`Snappy` 440/0.82、`Liquid` 250/0.70、`PlayerMorph` 240/0.88、`FollowThrough` 135/0.88、`PageSpring` 480/1.0、`DetailPageSpring` 420/1.0、`IndicatorLead/Trail`）及 `rubberBand` / `projectedDistance` / `volumePreservingHeight`。底栏 `BottomNavigationBar`、曲库 `GlassSegmentedControl` 与播放器 `PaneSwitcher` 全部改用双缘独立 `Animatable` 液滴透镜（移动拉长并按面积守恒收窄高度、支持横向拖起与速度吸附、绘制层图标邻近缩放）；`resonancePressable` 升级为非对称零重组按压，播放/切歌/顶栏/快捷胶囊附加 `liquidButtonPull` 被动指针偏拉；`PlayerExpansionLayout` 新增迷你播放器竖向上拉展开、过拉橡皮筋与底栏 `playerExpansionDockFollowThrough` 滞后滑落；`ContinuousPageTransition` 改用临界阻尼弹簧承接 `horizontalPageSwipe` 松手速度且零越界露底；`design/LiquidGlass.kt` 提供 `Full / Blur / Flat` 三档能力降级与 14dp 轻透镜面高光浮层（Linux 软件/无头自动 `Flat`，`PaneSwitcher` 跳过对已 72dp 模糊背景的二次全屏采样，弹窗继续维持 `LocalGlassState provides null` 隔离）。见[液态动效与玻璃记录](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md)。
+
+2026-11-29 切页闪烁修复核对。每段转场由各自的 `PageMotion` 持有进度，上一段在布局移除前保留最后位置。同一 Compose 布局一次放置相邻页面，详情裁剪读取该段位置。逐帧回归覆盖快速连切、反向以及结束后旧页重新出现的情况。[切页闪烁修复记录](changes/2026-11-29-03-fix-page-transition-flicker.md)
+
+2026-11-29 原生切页核对（0.7.0 / 70）。主导航、曲库栏目与播放页分栏共用 `ContinuousPageTransition`。同级页面按现有导航顺序并排移动，点击切页基准 260ms，跨栏目直接去目标。曲库列表到详情、工具到子页与设置索引到分组用 300ms 基准，详情从右推入，底层列表随行约 22% 视口宽，返回沿相同路径。曲库标题与栏目随列表一起移动，主壳导航与播放条固定，宽屏播放页只移动右侧分栏。滑动中的页面均使用实际内容，拖动、取消和松手补间延续相同几何位置。键盘导航及减少动态设置即时切换。见[切页记录](changes/2026-11-29-01-continuous-page-slides.md)。
+
 2026-11-21 Clearwater（清岚）清新视觉与苹果式弹簧动效核对：依据用户真机体验反馈去除全部红色主强调色，在前轮 Atelier Acoustics 结构上升级为 **Clearwater（清岚）** 视觉与流体动效体系（现行规范见 [DESIGN.md](../DESIGN.md)，完整变更与 0.7.0 APK 校验见 [05 号记录](changes/2026-11-21-05-clearwater-fresh-ui-apple-motion-and-apk.md)）：
 - **清新色板与品牌**：浅色薄雾浅瓷 `#F3F7F6` + 纯白卡片 + 海沫青碧 `#0B7D67`，深色深海暮蓝 `#0B1214`（同步 Android `windowBackground`）+ 薄荷青 `#35D4B2`，冰蓝偏好 `#1A65C2` / `#6EB6FF`；危险红 `#B92B2B` / `#FF8585` 严格限定于删除操作；沉浸舞台转为深海青墨 `#0C1317` + 冰晶白 `#F5FAFA`；`ResonanceBrandMark` 转为 `#0D947B → #1F7AC8` 斜向青蓝渐变，8 套确定性生成封套全面转为清新自然色系。曲库顶部叠加柔和青蓝晨雾径向微光。
 - **苹果式流体弹簧动效与歌词舞台**：新增 `AppleFluidSpring`、`AppleBouncySpring` 与 `LyricScrollSpec` 弹簧常数；分段滑块、底部导航栏与全屏 `PaneSwitcher` 三栏胶囊均具备弹簧滑行透镜；主播放键与迷你播放条具备 `AnimatedContent` Play↔Pause 弹性缩放形变；收藏红心激活触发弹性跃动；全屏封面具备 `1.0f ↔ 0.92f` 弹性呼吸与专辑柔光晕轮；播放进度条按压/拖动时轨高由 `4dp` 弹性扩张至 `7dp` 并亮起圆点晕轮；沉浸背景在播放且前台时呈现 14 秒慢速漂移的双极流体光团（暂停/后台/拖动/减少动效时即时静止）。沉浸歌词改用阻尼弹簧滚动，并在绘制层（`graphicsLayer`，左中锚点）应用 `1.03f / 0.96f` Apple Music 风格光学聚焦缩放，零行高重排。
@@ -407,7 +417,7 @@ Android 权限：音频/SAF、网络、粗定位、通知、媒体前台服务�
 
 2026-11-04 补修：“我喜欢的音乐”固定入口副标题仅显示 `X 首`，见[数量文案记录](changes/2026-11-04-11-favorites-count-only.md)。音效原生 Dialog 使用独立静态主题底色，不继承宿主播放器的 Haze 采样；最大高度 560dp，预设列表使用剩余高度滚动并保留稳定 key，打开弹窗不调用预设回调。桌面原生语义／渲染回归覆盖打开、选择和关闭；原手机当前断开，跨窗口采样仍是已排除风险而非已证实唯一根因，不能宣称该手机卡死已验收解决，见[音效记录](changes/2026-11-04-10-audio-effect-dialog-window-isolation.md)。
 
-2026-11-04 原生浅色重构核对：已按用户确认的双端方案更新 `ResonanceTheme`、`LibraryShell`、`ToolPage` 与播放器。浅色画布 `#F3F5F8`、文字 `#25303C`、次文字 `#5C6572`、默认强调色 `#A53649`；深色/系统/天气偏好仍生效。浅色主壳使用静态柔和背景，真实封面柔焦用于沉浸播放器。桌面 232dp 侧栏、公共工具栏与三段式播放条固定；手机仍保留合并底座；网格按内容宽度切换 2/3/4 列。 短横屏（高度 <480dp、宽度 ≥480dp）改用 72dp 图标 rail 与 60dp 紧凑播放器，曲库短高标题减少留白；顶部返回经窗口局部 UiBackDispatcher 复用 Android/桌面当前活动返回回调，先退出详情或设置分组。`SettingsSection` 将设置整理为索引及八个分组，原保存/测试/登录回调不变，组内返回先到设置索引，教程按目标进入分组。主导航、曲库标签/详情、设置分组及播放器分栏统一 `ContinuousPageTransition`：280ms、12dp、固定尺寸、新旧真实页面同时在场，反向复用未退场实例；旧页禁止交互/隐藏语义，键盘与减少动态即时。普通教程保留播放条，快速引导仍隐藏底座。详见[本次记录](changes/2026-11-04-06-native-light-ui-and-continuous-navigation.md)、[原生覆盖映射](../design-system/resonance/proposals/2026-11-04-light-glass/NATIVE-IMPLEMENTATION.md)与[现行设计规范](../DESIGN.md)。以下早期布局描述按日期保留，冲突以本段为准。
+2026-11-04 原生浅色重构核对：已按用户确认的双端方案更新 `ResonanceTheme`、`LibraryShell`、`ToolPage` 与播放器。浅色画布 `#F3F5F8`、文字 `#25303C`、次文字 `#5C6572`、默认强调色 `#A53649`；深色/系统/天气偏好仍生效。浅色主壳使用静态柔和背景，真实封面柔焦用于沉浸播放器。桌面 232dp 侧栏、公共工具栏与三段式播放条固定；手机仍保留合并底座；网格按内容宽度切换 2/3/4 列。 短横屏（高度 <480dp、宽度 ≥480dp）改用 72dp 图标 rail 与 60dp 紧凑播放器，曲库短高标题减少留白；顶部返回经窗口局部 UiBackDispatcher 复用 Android/桌面当前活动返回回调，先退出详情或设置分组。`SettingsSection` 将设置整理为索引及八个分组，原保存/测试/登录回调不变，组内返回先到设置索引，教程按目标进入分组。主导航、曲库标签/详情、设置分组及播放器分栏统一 `ContinuousPageTransition`：280ms、12dp、固定尺寸、新旧真实页面同时在场，反向复用未退场实例；旧页禁止交互/隐藏语义，键盘与减少动态即时。普通教程保留播放条，快速引导仍隐藏底座。详见[本次记录](changes/2026-11-04-06-native-light-ui-and-continuous-navigation.md)、[原生覆盖映射](../design-system/resonance/proposals/2026-11-04-light-glass/NATIVE-IMPLEMENTATION.md)与[现行设计规范](../DESIGN.md)。当前切页动效见上方 2026-11-29 核对。
 
 2026-11-04 原型动效核对：候选HTML原型的主导航、曲库标签和详情采用新旧内容同时在场的280ms / 12px转场，CSS transition接续当前值；固定导航与播放条节点保持，图标标记按名称缓存。返回尚在退场的页面时保留输入与滚动，旧层退场后回收；键盘和减少动态即时。仅原型变化，不改变下述原生动效。见[连续转场记录](changes/2026-11-04-05-continuous-prototype-navigation.md)，[初版入场实现](changes/2026-11-04-04-prototype-page-transitions.md)保留作历史。
 
@@ -612,6 +622,8 @@ Windows 必须完整分发应用/runtime/resources；只复制运行目录中的
 
 ### 连接与执行权限
 
+2026-11-28 AI 助手可靠性与交互核对：`AiConnectionEditor` 改为「保存并启用」一步激活且支持 Key 清洗与显隐切换，测试连接成功后自动保存启用并内联反馈；`JvmMusicAssistant.resolveConnection` 及平台 `loadDeepSeekConfig` 在主服务商未配置时自动回退首个已配置连接；`MusicFeatureCodec` 单字段解密失败降级为空串；`MusicAiClient` 新增 SSE 流式输出 `streamComplete`、DashScope Qwen3 显式传 `enable_thinking: false` 与结构化错误提示；对话合并为单一首条 `system` 消息并兼容空工具参数与 `null` 内容；助手页支持流式气泡、停止生成、复制与失败一键重试，并新增 `set_play_mode`、`add_to_queue`、`set_sleep_timer`、`set_audio_effect` 工具。详见[2026-11-28 记录](changes/2026-11-28-01-headset-playback-mode-and-ai-fixes.md)。
+
 设置支持千问、DeepSeek、豆包、自定义 HTTPS /chat/completions；文本与视觉独立 provider。千问默认视觉模型是建议值，豆包需用户填实际模型/接入点。账户可用模型以供应商为准；通用兼容客户端不等于实现每家专属 SDK。
 
 DeepSeek 文本可配千问/豆包视觉；未配置视觉则提示，不把图传给纯文本。文本管理模型必须支持 tool_calls。Agent 权限为真实音乐工具，无任意 shell、电脑桌面或其他软件控制；截图/标题/歌词/工具结果只作数据，不能授权删除。
@@ -812,11 +824,9 @@ UI动作通过MusicAssistantState.actions内存队列顺序交App执行并确认
 手机播放器优先稳定标题、歌词/翻译层级、前奏状态、明确校准方向。歌词/队列页将音量/变速等次要设置放入弹窗，封面页保留操作；去除歌词行缩放与元数据整块滑动。尚未做设备或截图验证。
 
 
-### 17.4 页面左右滑动（2026-10-17，已单元验证与构建）
+### 17.4 页面左右滑动（2026-11-29 核对）
 
-C/ui/HorizontalPageSwipe.kt在内容区监听横向拖动，支持实时跟手位移（graphicsLayer）、首末页橡皮筋阻尼拉伸（0.32f）、未达阈值弹簧回弹与流体换页过渡；子控件先消费，明显竖向/多指/起点左右24dp边缘退出；达到距离阈值抬手切一页，不循环。LibraryShell的主导航音乐库/助手/工具接入；曲库内容区优先切歌曲/歌单/专辑/歌手，边界交主导航。详情不另建任意线性顺序。NowPlayingOverlay.PaneContent通过onPaneChange切封面/歌词/队列，按钮同样可用。教程中禁用手势，曲库多选禁用栏目手势。曲库LibraryTabTransition现为32dp弹簧入场和轻微跃起，透明度限制0.15～1.0，并保持提升的滚动状态；最新参数见第11节。Windows鼠标/触屏拖动可用，未接横向滚轮。
-
-新增AT/HorizontalPageSwipeTest与DT/HorizontalPageSwipeUnitTest（滑动方向、距离/速度阈值、首尾页不回环及特性清单验证），扩充AT/LibraryNavigationTest。真机边缘与触控需在设备上进一步体验。见[滑动记录](changes/2026-10-17-11-horizontal-page-swipe.md)。
+`HorizontalPageSwipe` 判定方向、距离和速度，归一化拖动距离交给 `ContinuousPageTransition`。子控件先消费，明显竖向、多指和视口左右 20dp 边缘退出。曲库正文先切歌曲、歌单、专辑、歌手，到边界则交给外层主导航。开启详情或设置分组后，向右滑可回到上级。教程禁用页面手势，曲库多选禁用内部栏目和详情手势。相邻真实页面在拖动中同时可见，松手从当前位移补间，可撤回或继续到底，首末页禁止循环。位置和测试范围见[切页记录](changes/2026-11-29-01-continuous-page-slides.md)。
 
 ### 17.5 点赞、踩与评论（2026-10-17，已回归验证）
 

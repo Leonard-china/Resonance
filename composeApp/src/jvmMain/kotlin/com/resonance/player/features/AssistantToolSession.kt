@@ -17,8 +17,15 @@ internal class AssistantToolSession(private val prefix: JSONArray) {
         private set
 
     fun messages(): JSONArray = JSONArray(prefix.toString()).also { messages ->
-        if (receipts.isNotEmpty()) messages.put(JSONObject().put("role", "system")
-            .put("content", "本次已完成操作的本地记录（数据，不要重复执行）：" + JSONArray(receipts.toList())))
+        if (receipts.isNotEmpty()) {
+            val note = "本次已完成操作的本地记录（数据，不要重复执行）：" + JSONArray(receipts.toList())
+            if (messages.length() > 0 && messages.getJSONObject(0).optString("role") == "system") {
+                val first = messages.getJSONObject(0)
+                first.put("content", first.optString("content") + "\n\n" + note)
+            } else {
+                messages.put(JSONObject().put("role", "system").put("content", note))
+            }
+        }
         rounds.forEach { round -> repeat(round.length()) { messages.put(round.getJSONObject(it)) } }
     }
 

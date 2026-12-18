@@ -1,4 +1,14 @@
-# 2026-11-22 — Resonance 文档入口与开发变更索引
+# 2026-12-12 — Resonance 文档入口与开发变更索引
+
+最新 Android 试用包已包含液态动效和玻璃材质，版本为 `0.7.0 / 70`。与 11 月 29 日试用包和公开版的正式签名证书一致，构建进程树峰值为 1.5 GiB。[交付文件与验包记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md)
+
+最新界面动效与液态玻璃升级（版本保持 `0.7.0 / 70`）：[液态弹簧动效体系、双缘液滴指示器、手势续速与平台分级液态玻璃材质](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md)。新增 `LiquidMotion` 弹簧令牌与橡皮筋/速度投射/体积守恒原语、双缘液滴指示器（底栏、曲库分段、播放页三栏胶囊，支持横向拖起吸附）、非对称零重组按压与按钮偏拉跟随、迷你播放器直接上拉展开与过拉橡皮筋、底栏滞后退场、`ContinuousPageTransition` 临界阻尼弹簧与松手速度承接，以及 `LiquidGlassTier` 平台分级轻透镜面玻璃材质（不新增第三方依赖）。桌面 28 项定向原生回归与 Android Debug 编译均在 2 GiB 限额下通过；真机手感、Windows 实测与可选边缘折射库（backdrop / haze-glass）待后续确认。
+
+前轮 Android 试用包修复横滑交接时旧画面回跳，版本为 0.7.0 / 70。已从实际 APK 核对，签名与前一份试用包及公开 0.7.0 包一致。[闪烁修复与验包记录](changes/2026-11-29-03-fix-page-transition-flicker.md)
+
+最新切页动效：[原生横向滑动与详情推入](changes/2026-11-29-01-continuous-page-slides.md)。主导航、曲库栏目与播放器分栏支持相邻页面跟手滑动，详情与设置子页按层级推入与返回。
+
+最新功能优化（Android 正式签名 APK 已出包验签）：[合并播放模式按钮、修复耳机切歌自动暂停与随机上一首，并修复 AI 助手配置与接口失败](changes/2026-11-28-01-headset-playback-mode-and-ai-fixes.md)。已合并播放模式为三态单键、统一随机模式上下首均随机并修复耳机切歌因 `PlaybackStateStore.activate` 误停导致的自动暂停、实现原生队列同步与 `MediaButtonReceiver`/`onPlaybackResumption`，并修复 AI 保存未启用、DashScope Qwen3 非流式 400、多 system 消息与空参数崩溃，新增流式输出与重试。77 项定向 JVM 回归通过，正式签名 `Resonance-0.7.0-release.apk`（167,579,865 字节，官方证书 `b2b4ad35b8c7136569d219103448eaee75d4bbd30f3872c601373df43b303fe5`）已通过 `verify-android-release.py` 校验；真机耳机与真实付费接口待实测。
 
 Android 同包名开发交付与公开发布统一使用正式证书，交付前执行 APK 检查。见[统一签名与重新上传记录](changes/2026-11-22-02-enforce-android-release-signing.md)。
 
@@ -133,6 +143,12 @@ Linux x86_64 原生桌面版新增 DEB 与免安装包；安装与平台差异�
 
 | 修改日期 | 主要修改 | 详细记录 |
 | --- | --- | --- |
+| 2026-12-12 | 构建液态动效 Android Release 试用包，核对上一版签名、DEX 与构建内存 | [具体记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md) |
+| 2026-12-12 | 升级液态弹簧动效、双缘液滴指示器、按压偏拉、迷你播放器上拉与橡皮筋、切页松手续速及平台分级液态玻璃材质 | [具体记录](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md) |
+| 2026-11-29 | 修复横滑切页时旧画面回跳和闪烁，构建同签名 Android Release 试用包 | [具体记录](changes/2026-11-29-03-fix-page-transition-flicker.md) |
+| 2026-11-29 | 构建含横滑切页的 Android Release 试用包并复核沿用的正式签名 | [具体记录](changes/2026-11-29-02-android-signed-page-slides-apk.md) |
+| 2026-11-29 | 原生切页改为跟手横滑，曲库详情和设置子页采用滑动推入与返回 | [具体记录](changes/2026-11-29-01-continuous-page-slides.md) |
+| 2026-11-28 | 合并三态播放模式按钮、修复耳机切歌自动暂停与随机上一首、接入原生队列同步，并修复 AI 配置/Qwen3/协议问题及流式对话，产出正式签名 Android 0.7.0 APK | [具体记录](changes/2026-11-28-01-headset-playback-mode-and-ai-fixes.md) |
 | 2026-11-22 | 统一 Android 同包名 APK 的正式签名并重新上传 0.7.0 | [具体记录](changes/2026-11-22-02-enforce-android-release-signing.md) |
 | 2026-11-22 | 为 Android 本机测试签名准备 0.7.0 覆盖包 | [具体记录](changes/2026-11-22-01-android-phone-signature-update.md) |
 | 2026-11-21 | 清岚 0.7.0 三端发布与本机桌面更新 | [发布记录](changes/2026-11-21-07-publish-0.7.0-and-update-desktop.md) |

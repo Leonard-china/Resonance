@@ -29,6 +29,7 @@ class PlaybackStateStoreTest {
     private class Backend(private val scope: CoroutineScope) {
         val volumes = mutableListOf<Float>()
         val gains = mutableListOf<Float>()
+        val playingCalls = mutableListOf<Boolean>()
         val values = mutableMapOf<String, Any?>()
         val delays = mutableMapOf<String, Long>()
         val services = Proxy.newProxyInstance(PlatformServices::class.java.classLoader, arrayOf(PlatformServices::class.java)) { _, method, args ->
@@ -36,6 +37,7 @@ class PlaybackStateStoreTest {
             when (method.name) {
                 "setVolume" -> { volumes += arguments[0] as Float; Unit }
                 "setTrackGain" -> { gains += arguments[0] as Float; Unit }
+                "setPlaying" -> { playingCalls += arguments[0] as Boolean; Unit }
                 "cancelVolumeCalibration" -> Unit
                 else -> {
                     val id = when (val arg = arguments.firstOrNull()) { is Track -> arg.id; is String -> arg; else -> "" }
@@ -273,5 +275,26 @@ class PlaybackStateStoreTest {
         assertFalse(store.state.value.isBuffering)
         assertFalse(store.state.value.isPlaying)
         assertFalse(store.state.value.isLoading)
+    }
+
+    @Test fun nativeHeadsetTrackSwitchNeverPausesDuringTransientBuffering() = runTest {
+        val backend = Backend(this)
+        backend.delays["loadGlobalVolume:"] = 500
+        backend.values["loadGlobalVolume:"] = 0.8f
+        backend.values["loadAutoLoudnessGain:b"] = -1.5f
+        val store = PlaybackStateStore(backend.services, this)
+        store.followNativeTrack(track("b"), null, currentlyPlaying = true)
+        assertEquals("b", store.state.value.currentTrack?.id)
+        assertTrue(store.state.value.isPlaying)
+        assertFalse(store.state.value.isPreparing)
+        runCurrent()
+        // ExoPlayer transiently reports isPlaying=false while buffering the newly skipped headset track.
+        store.setPlaying(false)
+        advanceUntilIdle()
+        // Must NEVER call services.setPlaying(false) and pause native playback!
+        assertTrue(backend.playingCalls.isEmpty(), "Native headset track switch must not call setPlaying(false)")
+        assertEquals(-1.5f, backend.gains.last())
+        store.setPlaying(true)
+        assertTrue(store.state.value.isPlaying)
     }
 }

@@ -1,5 +1,6 @@
 package com.resonance.player.design
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -8,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.animateColorAsState
 import com.resonance.player.model.WeatherPalette
 import dev.chrisbanes.haze.*
@@ -27,9 +27,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -199,48 +201,24 @@ object ResonanceMotionTokens {
     const val StateDuration = 160
     const val TabDuration = 220
     const val ReducedDuration = 90
-    // Shared by presentation, drag release and reversal; no bounce at the screen edges.
-    val PlayerSpec: FiniteAnimationSpec<Float> = spring(
-        dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow,
-    )
+    // Shared by presentation, drag release and reversal; soft liquid landing with velocity handoff.
+    val PlayerSpec: FiniteAnimationSpec<Float> = LiquidMotion.PlayerMorph
     // Apple-inspired fluid spring for interactive pills, lyric focus scale & breathing artwork.
-    val AppleFluidSpring: FiniteAnimationSpec<Float> = spring(
-        dampingRatio = 0.78f, stiffness = 360f,
-    )
+    val AppleFluidSpring: FiniteAnimationSpec<Float> = LiquidMotion.Snappy
     // Crisp tactile spring bounce for Play/Pause, favorite heart & button release.
-    val AppleBouncySpring: FiniteAnimationSpec<Float> = spring(
-        dampingRatio = 0.56f, stiffness = 460f,
-    )
+    val AppleBouncySpring: FiniteAnimationSpec<Float> = LiquidMotion.PressRelease
     // Silky damped spring for Apple Music-style lyric scrolling (settles cleanly inside 450ms).
     val LyricScrollSpec: FiniteAnimationSpec<Float> = spring(
         dampingRatio = 0.86f, stiffness = 220f,
     )
     // Keep high-frequency page changes brief and interruptible, with no bounce.
     val PageEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
-    const val PageDuration = 280
-    val PageTravel = 12.dp
-    val PageSlideSpec: FiniteAnimationSpec<IntOffset> = tween(PageDuration, easing = PageEasing)
-
-    val DetailSlideSpec: FiniteAnimationSpec<IntOffset> = PageSlideSpec
+    const val PageDuration = 260
+    const val DetailPageDuration = 300
 
     val SelectionBounceSpec: FiniteAnimationSpec<Float> = spring(
         dampingRatio = 1f,
         stiffness = Spring.StiffnessLow,
-    )
-
-    val PageSlideSpring: FiniteAnimationSpec<IntOffset> = PageSlideSpec
-
-    val DetailSlideSpring: FiniteAnimationSpec<IntOffset> = DetailSlideSpec
-
-    // 伴随滑动的柔和渐变：入场 280ms / 退场 180ms，杜绝提前消隐导致的黑色虚空割裂
-    val PageFadeInSpec: FiniteAnimationSpec<Float> = tween(
-        durationMillis = PageDuration,
-        easing = PageEasing,
-    )
-
-    val PageFadeOutSpec: FiniteAnimationSpec<Float> = tween(
-        durationMillis = PageDuration,
-        easing = PageEasing,
     )
 }
 
@@ -304,7 +282,7 @@ object ResonanceSpacing {
     val Xxl = 28.dp
 }
 
-/** Crisp Apple-style tactile spring feedback; keyboard navigation and reduced motion stay still. */
+/** Asymmetric Apple-style spring press feedback: instant PressDown, elastic PressRelease, zero per-frame recomposition. */
 fun Modifier.resonancePressable(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.96f,
@@ -313,14 +291,25 @@ fun Modifier.resonancePressable(
     val pressed by interactionSource.collectIsPressedAsState()
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val reduced = LocalReducedMotion.current || keyboard
-    val scale by animateFloatAsState(
-        targetValue = if (reduced) 1f else if (pressed) pressedScale.coerceIn(0.80f, 1f) else restingScale,
-        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.64f, stiffness = 480f),
-        label = "resonancePressScale",
-    )
+    val scale = remember { Animatable(restingScale) }
+    val carriedVelocity = remember { floatArrayOf(0f) }
+    LaunchedEffect(pressed, reduced, pressedScale, restingScale) {
+        val target = if (reduced) restingScale else if (pressed) pressedScale.coerceIn(0.80f, 1f) else restingScale
+        if (reduced) {
+            carriedVelocity[0] = 0f
+            scale.snapTo(target)
+        } else {
+            val spec = if (pressed) LiquidMotion.PressDown else LiquidMotion.PressRelease
+            scale.animateTo(target, spec, carriedVelocity[0]) {
+                carriedVelocity[0] = this.velocity
+            }
+            carriedVelocity[0] = 0f
+        }
+    }
     this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val value = scale.value
+        scaleX = value
+        scaleY = value
     }
 }
 

@@ -149,8 +149,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
@@ -197,6 +195,17 @@ import androidx.compose.ui.semantics.stateDescription
 import com.resonance.player.design.ResonanceShapes
 import com.resonance.player.design.resonanceGlass
 import com.resonance.player.design.resonancePressable
+import com.resonance.player.design.LiquidMotion
+import com.resonance.player.design.liquidGlassSurface
+import com.resonance.player.design.liquidIndicator
+import com.resonance.player.design.liquidButtonPull
+import com.resonance.player.design.liquidIndicatorDrag
+import com.resonance.player.design.rememberGappedLiquidIndicatorState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.resonance.player.ui.common.FluidAmbientCanvas
 import com.resonance.player.model.LyricLine
 import com.resonance.player.model.Lyrics
@@ -229,6 +238,7 @@ internal fun NowPlayingOverlay(
     onNext: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onCyclePlaybackMode: (() -> Unit)? = null,
     onSeek: (Float) -> Unit,
     onVolumeChange: (Float) -> Unit = {},
     onSpeedChange: (Float) -> Unit = {},
@@ -343,7 +353,19 @@ internal fun NowPlayingOverlay(
                                 TrackIdentity(track, compact = short, statusText = statusText)
                                 Spacer(Modifier.height(if (short) 2.dp else 6.dp))
                                 PlaybackProgress(track, playerState.progress, onSeek, playerState.isPlaying)
-                                PlaybackControls(playerState, onTogglePlay, onPrevious, onNext, onToggleShuffle, onCycleRepeat)
+                                PlaybackControls(
+                                    playerState = playerState,
+                                    onTogglePlay = onTogglePlay,
+                                    onPrevious = onPrevious,
+                                    onNext = onNext,
+                                    onCyclePlaybackMode = onCyclePlaybackMode ?: {
+                                        if (playerState.shuffleEnabled) onToggleShuffle() else onCycleRepeat()
+                                    },
+                                    isQueueOpen = effectivePane == PlayerPane.Queue,
+                                    onToggleQueue = {
+                                        paneName = if (effectivePane == PlayerPane.Queue) PlayerPane.Lyrics.name else PlayerPane.Queue.name
+                                    },
+                                )
                                 PlayerVolume(playerState.volume, onVolumeChange)
                                 if (!short) PlayerQuickActions(
                                     playerState = playerState,
@@ -380,7 +402,19 @@ internal fun NowPlayingOverlay(
                         TrackIdentity(track, compact = short, singleLine = short, statusText = statusText)
                         Spacer(Modifier.height(if (short) 2.dp else 4.dp))
                         PlaybackProgress(track, playerState.progress, onSeek, playerState.isPlaying)
-                        PlaybackControls(playerState, onTogglePlay, onPrevious, onNext, onToggleShuffle, onCycleRepeat)
+                        PlaybackControls(
+                            playerState = playerState,
+                            onTogglePlay = onTogglePlay,
+                            onPrevious = onPrevious,
+                            onNext = onNext,
+                            onCyclePlaybackMode = onCyclePlaybackMode ?: {
+                                if (playerState.shuffleEnabled) onToggleShuffle() else onCycleRepeat()
+                            },
+                            isQueueOpen = effectivePane == PlayerPane.Queue,
+                            onToggleQueue = {
+                                paneName = if (effectivePane == PlayerPane.Queue) PlayerPane.Cover.name else PlayerPane.Queue.name
+                            },
+                        )
                         if (!short) {
                             PlayerVolume(playerState.volume, onVolumeChange)
                             PlayerQuickActions(
@@ -455,10 +489,15 @@ private fun TactileTopBarButton(
         Box(
             Modifier
                 .size(40.dp)
+                .liquidButtonPull(maxPull = 6.dp)
                 .resonancePressable(interaction, pressedScale = 0.90f)
                 .clip(CircleShape)
                 .background(fill)
-                .border(1.dp, rim, CircleShape),
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(rim, rim.copy(alpha = rim.alpha * 0.45f), rim.copy(alpha = rim.alpha * 0.8f))),
+                    CircleShape,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -637,40 +676,74 @@ private fun NowPlayingTopBar(
     }
 }
 
-/** Apple-inspired frosted capsule switcher with spring-gliding lens and 48dp touch targets. */
+/** Apple-inspired frosted capsule switcher: a liquid droplet lens that stretches in flight and can be dragged. */
 @Composable
 private fun PaneSwitcher(selected: PlayerPane, onSelect: (PlayerPane) -> Unit) {
     val reduced = LocalReducedMotion.current
+    val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val tabWidth = 58.dp
     val tabGap = 4.dp
-    val indicatorOffset by animateDpAsState(
-        targetValue = (tabWidth + tabGap) * selected.ordinal,
-        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.78f, stiffness = 400f),
-        label = "paneSwitcherLens",
+    val density = LocalDensity.current
+    val instant = reduced || keyboard
+    val lens = rememberGappedLiquidIndicatorState(
+        selectedIndex = selected.ordinal,
+        count = PlayerPane.entries.size,
+        stepPx = with(density) { (tabWidth + tabGap).toPx() },
+        itemWidthPx = with(density) { (tabWidth - 4.dp).toPx() },
+        leadingOffsetPx = with(density) { 2.dp.toPx() },
+        instant = instant,
     )
+    val currentIndex by rememberUpdatedState(selected.ordinal)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(
             Modifier
-                .clip(ResonanceShapes.Capsule)
-                .background(Color.White.copy(alpha = 0.09f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), ResonanceShapes.Capsule)
+                .liquidGlassSurface(
+                    shape = ResonanceShapes.Capsule,
+                    darkStage = true,
+                    tint = Color.White.copy(alpha = 0.10f),
+                    shadowElevation = 6.dp,
+                    // FrostedBackdrop behind the stage is already 72dp blurred; skip redundant full-screen Haze capture.
+                    sampleBackdrop = false,
+                    highlight = { lens.liftFraction },
+                )
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
             Box(
                 Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(x = indicatorOffset + 2.dp)
-                    .size(width = 54.dp, height = 38.dp)
+                    .matchParentSize()
+                    .padding(vertical = 5.dp)
+                    .liquidIndicator(lens)
                     .clip(ResonanceShapes.Capsule)
-                    .background(Color.White.copy(alpha = 0.22f))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), ResonanceShapes.Capsule)
+                    .drawBehind {
+                        val sheen = (lens.liftFraction + lens.stretchFraction * 0.5f).coerceIn(0f, 1f)
+                        drawRect(Color.White.copy(alpha = 0.22f - 0.06f * lens.liftFraction))
+                        drawRect(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.White.copy(alpha = 0.18f + 0.16f * sheen), Color.Transparent),
+                                startY = 0f,
+                                endY = size.height * 0.55f,
+                            )
+                        )
+                    }
+                    .border(
+                        0.75.dp,
+                        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.48f), Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.28f))),
+                        ResonanceShapes.Capsule,
+                    )
             )
             Row(
-                Modifier.selectableGroup(),
+                Modifier
+                    .liquidIndicatorDrag(
+                        state = lens,
+                        rtl = LocalLayoutDirection.current == LayoutDirection.Rtl,
+                        selectedIndex = { currentIndex },
+                        onSelect = { onSelect(PlayerPane.entries[it]) },
+                    )
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(tabGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PlayerPane.entries.forEach { entry ->
+                PlayerPane.entries.forEachIndexed { entryIndex, entry ->
                     val isSelected = entry == selected
                     val icon = when (entry) {
                         PlayerPane.Cover -> Icons.Default.Album
@@ -682,11 +755,6 @@ private fun PaneSwitcher(selected: PlayerPane, onSelect: (PlayerPane) -> Unit) {
                         PlayerPane.Queue -> Modifier.tutorialTarget(TutorialTarget.PlayerQueue)
                         else -> Modifier
                     }
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected && !reduced) 1.07f else 1f,
-                        animationSpec = if (reduced) tween(0) else ResonanceMotionTokens.AppleFluidSpring,
-                        label = "paneIconScale",
-                    )
                     Box(
                         Modifier
                             .size(width = tabWidth, height = 48.dp)
@@ -699,8 +767,12 @@ private fun PaneSwitcher(selected: PlayerPane, onSelect: (PlayerPane) -> Unit) {
                             icon,
                             null,
                             Modifier.size(21.dp).graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
+                                if (!instant) {
+                                    val prox = lens.proximityTo(entryIndex)
+                                    val scale = 1f + 0.07f * prox + 0.08f * prox * lens.liftFraction
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
                             },
                             tint = Color.White.copy(alpha = if (isSelected) 0.98f else 0.56f),
                         )
@@ -733,16 +805,11 @@ private fun PaneContent(
     onClearQueue: (() -> Unit)? = null,
     onMoveInQueueOrder: ((Int, Int) -> Unit)? = null,
 ) {
-    val reducedMotion = LocalReducedMotion.current
-    val keyboardNavigation = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-
     ContinuousPageTransition(
         target = pane,
-        modifier = modifier.fillMaxWidth().testTag("player-page-swipe").horizontalPageSwipe(
-            index = pane.ordinal, count = PlayerPane.entries.size,
-            enabled = LocalTutorial.current?.step == null,
-            onSelect = { onPaneChange(PlayerPane.entries[it]) },
-        ),
+        modifier = modifier.fillMaxWidth().testTag("player-page-swipe"),
+        swipePages = if (LocalTutorial.current?.step == null) PlayerPane.entries else emptyList(),
+        onSwipe = onPaneChange,
         direction = { from, to -> if (to.ordinal >= from.ordinal) 1 else -1 },
     ) { active ->
         when (active) {
@@ -895,8 +962,8 @@ private fun ArtworkPane(
     val reducedMotion = LocalReducedMotion.current
     val atmosphere = LocalAlbumAtmosphere.current
     val coverScale by animateFloatAsState(
-        targetValue = if (isPlaying || reducedMotion) 1f else 0.92f,
-        animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.70f, stiffness = 260f),
+        targetValue = if (isPlaying || reducedMotion) 1f else 0.91f,
+        animationSpec = if (reducedMotion) tween(0) else LiquidMotion.Liquid,
         label = "coverBreathScale",
     )
     val haloAlpha by animateFloatAsState(
@@ -1065,6 +1132,7 @@ private fun TactilePlayPauseButton(
         Box(
             Modifier
                 .size(60.dp)
+                .liquidButtonPull()
                 .resonancePressable(interaction, pressedScale = 0.88f)
                 .shadow(10.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.42f), ambientColor = Color.Black.copy(alpha = 0.24f))
                 .clip(CircleShape)
@@ -1119,7 +1187,7 @@ private fun TactileSkipButton(
         Icon(
             icon,
             null,
-            Modifier.size(32.dp).resonancePressable(interaction, pressedScale = 0.90f),
+            Modifier.size(32.dp).liquidButtonPull(maxPull = 8.dp).resonancePressable(interaction, pressedScale = 0.88f),
             tint = Color.White.copy(alpha = 0.94f),
         )
     }
@@ -1152,7 +1220,8 @@ private fun TactileSecondaryButton(
         Column(
             Modifier
                 .size(40.dp)
-                .resonancePressable(interaction, pressedScale = 0.92f)
+                .liquidButtonPull(maxPull = 6.dp)
+                .resonancePressable(interaction, pressedScale = 0.90f)
                 .clip(RoundedCornerShape(12.dp))
                 .background(fill),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1173,9 +1242,21 @@ private fun PlaybackControls(
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
+    onCyclePlaybackMode: () -> Unit,
+    isQueueOpen: Boolean = false,
+    onToggleQueue: () -> Unit = {},
 ) {
+    val playMode = com.resonance.player.model.currentPlaybackPlayMode(playerState.shuffleEnabled, playerState.repeatMode)
+    val modeIcon = when (playMode) {
+        com.resonance.player.model.PlaybackPlayMode.ListLoop -> Icons.Default.Repeat
+        com.resonance.player.model.PlaybackPlayMode.Shuffle -> Icons.Default.Shuffle
+        com.resonance.player.model.PlaybackPlayMode.RepeatOne -> Icons.Default.RepeatOne
+    }
+    val modeDescription = when (playMode) {
+        com.resonance.player.model.PlaybackPlayMode.ListLoop -> "列表循环，点击切换随机播放"
+        com.resonance.player.model.PlaybackPlayMode.Shuffle -> "随机播放，点击切换单曲循环"
+        com.resonance.player.model.PlaybackPlayMode.RepeatOne -> "单曲循环，点击切换列表循环"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1185,10 +1266,10 @@ private fun PlaybackControls(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TactileSecondaryButton(
-            icon = Icons.Default.Shuffle,
-            contentDescription = if (playerState.shuffleEnabled) "关闭随机播放" else "开启随机播放",
-            isActive = playerState.shuffleEnabled,
-            onClick = onToggleShuffle,
+            icon = modeIcon,
+            contentDescription = modeDescription,
+            isActive = playMode != com.resonance.player.model.PlaybackPlayMode.ListLoop,
+            onClick = onCyclePlaybackMode,
         )
         TactileSkipButton(
             icon = Icons.Default.SkipPrevious,
@@ -1206,14 +1287,10 @@ private fun PlaybackControls(
             onClick = onNext,
         )
         TactileSecondaryButton(
-            icon = if (playerState.repeatMode == RepeatMode.One) Icons.Default.RepeatOne else Icons.Default.Repeat,
-            contentDescription = when (playerState.repeatMode) {
-                RepeatMode.Off -> "开启列表循环"
-                RepeatMode.All -> "开启单曲循环"
-                RepeatMode.One -> "关闭循环"
-            },
-            isActive = playerState.repeatMode != RepeatMode.Off,
-            onClick = onCycleRepeat,
+            icon = Icons.AutoMirrored.Filled.QueueMusic,
+            contentDescription = if (isQueueOpen) "关闭播放队列" else "播放队列",
+            isActive = isQueueOpen,
+            onClick = onToggleQueue,
         )
     }
 }
@@ -1258,10 +1335,15 @@ private fun PlayerQuickPill(
     ) {
         Row(
             Modifier
-                .resonancePressable(interaction, pressedScale = 0.94f)
+                .liquidButtonPull(maxPull = 6.dp)
+                .resonancePressable(interaction, pressedScale = 0.93f)
                 .clip(ResonanceShapes.Capsule)
                 .background(fill)
-                .border(1.dp, rim, ResonanceShapes.Capsule)
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(rim, rim.copy(alpha = rim.alpha * 0.45f), rim.copy(alpha = rim.alpha * 0.8f))),
+                    ResonanceShapes.Capsule,
+                )
                 .padding(horizontal = 13.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),

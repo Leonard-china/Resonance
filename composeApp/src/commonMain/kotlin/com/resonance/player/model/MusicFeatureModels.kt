@@ -23,7 +23,15 @@ data class AiConnection(
     val apiKey: String = "",
     val vision: Boolean = provider != AiProvider.DeepSeek,
 ) {
-    val configured get() = apiKey.isNotBlank() && model.isNotBlank() && baseUrl.startsWith("https://")
+    val configured get() = sanitizeApiKey(apiKey).isNotBlank() && model.isNotBlank() && baseUrl.trim().startsWith("https://", ignoreCase = true)
+}
+
+fun sanitizeApiKey(raw: String): String {
+    var cleaned = raw.trim()
+    if (cleaned.startsWith("Bearer ", ignoreCase = true)) {
+        cleaned = cleaned.substring(7).trim()
+    }
+    return cleaned.replace("\r", "").replace("\n", "").trim()
 }
 
 data class AiConnectionDraft(
@@ -123,6 +131,8 @@ data class MusicAssistantState(
     val pendingAudioDeletion: AudioDeletionRequest? = null,
     val recommendationHistory: List<RecommendationHistoryItem> = emptyList(),
     val releasedDownloadIds: Set<String> = emptySet(),
+    /** Ephemeral live streaming reply for the active chat turn; never persisted. */
+    val streamingReply: String = "",
 )
 data class RecommendationHistoryItem(val title: String, val artist: String, val album: String = "", val recommendedAt: Long = 0)
 

@@ -239,6 +239,7 @@ Android、Windows、Linux 共用 Compose UI 并保留各自平台能力；独立
 
 - **清新通透双主题（零红色主调）**：浅色采用薄雾浅瓷（`#F3F7F6`）+ 纯白浮层卡片，深色采用深海暮蓝（`#0B1214`）；默认主强调转为海沫青碧（浅 `#0B7D67` / 深 `#35D4B2`），冰蓝天气/强调模式采用冰川天蓝（浅 `#1A65C2` / 深 `#6EB6FF`）。所有前景文字与基底/白底对比度均严格满足 WCAG AA（浅色主色配白字 `5.07:1`，深色主色配画布 `10.09:1`）。危险红（`#B92B2B` / `#FF8585`）仅严格限定于不可逆删除动作。
 - **苹果式流体弹簧动效**：统一 `AppleFluidSpring`、`AppleBouncySpring` 与 `LyricScrollSpec` 弹簧体系：分段控件、底部导航栏、全屏播放器三栏胶囊均配备平滑滑行透镜；主播放键与迷你播放条具备 Play↔Pause 弹性缩放形变；收藏红心点击触发弹性跃动；全屏封面按播放/暂停呈现 `1.0f ↔ 0.92f` 弹性呼吸与专辑柔光晕轮；播放进度条按压/拖动时轨高由 `4dp` 弹性扩张至 `7dp` 并亮起圆点柔光；播放期间沉浸背景呈现 14 秒缓慢漂移的双极流体光团（暂停、退后台、展开拖动中及开启减少动效时即时静止）。
+- **页面切换**沿导航顺序并排横滑，同级点击基准 260ms。进入详情或设置分组时新页从右侧推入，底层向左随行约 22% 视口宽，返回按相反方向，基准 300ms。拖动、取消和反向从屏幕上的实际位移继续，页面内容全程保持原有透明度。键盘导航和减少动效即时切换。
 - **Apple Music 风格沉浸歌词舞台**：滚动改用阻尼弹簧 `LyricScrollSpec`；当前句在绘制层（`graphicsLayer`，锚点左中 `TransformOrigin(0f, 0.5f)`）做 `1.03f ↔ 0.96f` 光学聚焦缩放 + 无框横向柔光与 3dp 左侧竖条，零布局行高重排，周边行保持距离轻模糊与边缘 `DstIn` 渐隐。
 - **高效清晰的排版与功能入口**：工具页顶部重构为 2×2 清新柔和着色的 Bento 卡片矩阵（导入音乐、歌单导入与导出、曲库智能管家、音乐品味画像）；歌单页在每日推荐可用时并排展示双列 Bento 快捷卡；歌单详情页直出「导出」按钮；歌单传输中心内置「一键快速导出」胶囊与「本机已导出的歌单文件」一键导入/分享列表。
 
@@ -261,8 +262,10 @@ Android、Windows、Linux 共用 Compose UI 并保留各自平台能力；独立
 
 ## Motion & Lyrics Rules
 
-- **弹簧统一**：`AppleFluidSpring`（`dampingRatio = 0.78f, stiffness = 360f`）用于光学聚焦缩放与胶囊过渡；`AppleBouncySpring`（`dampingRatio = 0.56f, stiffness = 460f`）用于播放键、底栏活跃图标与按压回弹；`LyricScrollSpec`（`dampingRatio = 0.86f, stiffness = 220f`）用于歌词平滑居中滚动。
-- **可访问性与节能**：全部动态效果遵循 `LocalReducedMotion`、`LocalAppForeground` 及键盘输入模式；减少动态时弹簧自动降级为 0ms 即时定位，流体光团立即静止。
+- **液态弹簧体系（2026-12-12 核对，见 `design/LiquidMotion.kt`）**：所有空间运动使用统一弹簧令牌并保留中断速度——按下 `PressDown`（990 / 0.90）、松开 `PressRelease`（320 / 0.60）、小控件 `Snappy`（440 / 0.82）、封面呼吸 `Liquid`（250 / 0.70）、播放页变形 `PlayerMorph`（240 / 0.88）、底栏跟随 `FollowThrough`（135 / 0.88）、页面横滑/详情 `PageSpring`（480 / 1.0）/ `DetailPageSpring`（420 / 1.0）、歌词居中 `LyricScrollSpec`（220 / 0.86）。仅透明度与颜色使用短 `tween`。
+- **双缘液滴指示器与手势续速**：底栏、`GlassSegmentedControl` 与播放器 `PaneSwitcher` 使用前缘快（720/0.80）、后缘慢（230/0.72）的双缘液滴，运动中拉长并按面积守恒收窄高度，支持横向按住拖起、越界橡皮筋与速度投影吸附；播放/切歌/顶栏等主控按钮附加被动指针 `liquidButtonPull` 弹性偏拉；迷你播放器支持直接上拉展开与过拉橡皮筋；`ContinuousPageTransition` 承接手指松手速度无缝续滑且零越界露底。
+- **平台分级液态玻璃（`design/LiquidGlass.kt`）**：玻璃材质仅用于浮层导航/控制（同屏严格控制实时采样数），采用 14dp 轻模糊 + 斜向镜面高光边 + 顶部反光；按 `LiquidGlassTier`（`Full / Blur / Flat`）自动降级，Android < 12 与 Linux 软件/无头渲染回退至 `Flat`，已模糊舞台背景上的 `PaneSwitcher` 跳过冗余二次全屏捕获，独立弹窗继续强制 `LocalGlassState provides null`。
+- **可访问性与节能**：全部动态效果遵循 `LocalReducedMotion`、`LocalAppForeground` 及键盘输入模式；减少动态或键盘导航时弹簧与液滴自动降级为即时定位，按钮偏拉、橡皮筋与流体光团立即静止。
 - **The Stable Lyrics Rule.** 焦点变化仅在绘制层应用 `graphicsLayer` 缩放、颜色动画、左侧 3dp 竖条与无框横向柔光，绝不改变字号、字重、行高或布局高度。
 
 ## Layout & Components

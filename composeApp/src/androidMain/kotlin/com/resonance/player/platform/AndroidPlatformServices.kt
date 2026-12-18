@@ -443,6 +443,7 @@ class AndroidPlatformServices(private val activity: ComponentActivity) : Platfor
     override val playbackPositionMs: Long? get() = player?.currentPosition?.coerceAtLeast(0L)
     override val playbackProgress: Flow<Float> = progressEvents
     override val isPlayingChanges: Flow<Boolean> = isPlayingEvents
+    override val isNativePlaying: Boolean get() = player?.let { it.isPlaying || it.playWhenReady } == true
     private val isBufferingEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
     override val isBufferingChanges: Flow<Boolean> = isBufferingEvents
     override val activeTrackChanges: Flow<String> = trackEvents
@@ -978,7 +979,8 @@ class AndroidPlatformServices(private val activity: ComponentActivity) : Platfor
 
     override suspend fun loadDeepSeekConfig(): com.resonance.player.model.DeepSeekConfig = withContext(Dispatchers.IO) {
         val settings = musicAssistant.settings()
-        settings.connections.firstOrNull { it.provider == settings.assistantProvider && it.configured }?.let {
+        (settings.connections.firstOrNull { it.provider == settings.assistantProvider && it.configured }
+            ?: settings.connections.firstOrNull { it.configured })?.let {
             return@withContext DeepSeekConfig(it.apiKey, it.baseUrl, it.model, true)
         }
         val prefs = activity.getSharedPreferences("resonance_deepseek", android.content.Context.MODE_PRIVATE)
@@ -1515,6 +1517,29 @@ class AndroidPlatformServices(private val activity: ComponentActivity) : Platfor
             applyPlaybackMode(activePlayer, shuffle, repeatMode)
             activePlayer.prepare()
             activePlayer.play()
+        }
+    }
+
+    override fun syncQueue(queue: List<Track>, currentTrackId: String?) {
+        withPlayer { controller ->
+            val playable = queue.filter { it.sourceUri != null }
+            if (playable.isEmpty()) {
+                controller.pause()
+                controller.clearMediaItems()
+                return@withPlayer
+            }
+            val activeId = currentTrackId ?: controller.currentMediaItem?.mediaId
+            if (activeId == null || controller.currentMediaItem?.mediaId != activeId) return@withPlayer
+            if (playable.none { it.id == activeId }) return@withPlayer
+            for ((index, track) in playable.withIndex()) {
+                if (index < controller.mediaItemCount && controller.getMediaItemAt(index).mediaId == track.id) continue
+                val existing = (index until controller.mediaItemCount).firstOrNull { controller.getMediaItemAt(it).mediaId == track.id }
+                if (existing != null) controller.moveMediaItem(existing, index)
+                else controller.addMediaItem(index, mediaItemFor(track))
+            }
+            if (controller.mediaItemCount > playable.size) {
+                controller.removeMediaItems(playable.size, controller.mediaItemCount)
+            }
         }
     }
 

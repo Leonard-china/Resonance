@@ -1,6 +1,5 @@
 package com.resonance.player.ui
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -224,6 +223,17 @@ import com.resonance.player.design.GalleryTokens
 import com.resonance.player.design.galleryPlinth
 import com.resonance.player.design.galleryShadow
 import com.resonance.player.design.resonancePressable
+import com.resonance.player.design.liquidButtonPull
+import com.resonance.player.design.liquidGlassSurface
+import com.resonance.player.design.liquidIndicator
+import com.resonance.player.design.liquidIndicatorDrag
+import com.resonance.player.design.rememberLiquidIndicatorState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.resonance.player.ui.common.FluidAmbientCanvas
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -270,6 +280,8 @@ private val destinationItems = listOf(
     DestinationItem(LibraryDestination.Profile, "工具", Icons.Default.GridView),
 )
 
+private val primaryDestinations = destinationItems.map { it.destination }
+
 private const val MotionQuick = 160
 private const val MotionStandard = 280
 
@@ -287,6 +299,7 @@ fun LibraryShell(
     onNext: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onCyclePlaybackMode: (() -> Unit)? = null,
     onSeek: (Float) -> Unit,
     onTrackSelected: (Track, List<Track>?) -> Unit = { _, _ -> },
     onToggleShufflePlay: ((List<Track>) -> Unit)? = null,
@@ -473,7 +486,7 @@ fun LibraryShell(
                                         Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            .resonanceGlass(shape = ResonanceShapes.Card, shadowElevation = 4.dp)
+                                            .liquidGlassSurface(shape = RoundedCornerShape(20.dp), shadowElevation = 6.dp)
                                     ) {
                                         MiniPlayer(playerState, onTogglePlay, onPrevious, onNext,
                                             { showNowPlaying = true }, compact = true, integrated = true)
@@ -502,6 +515,7 @@ fun LibraryShell(
                                 compact = shortWindow,
                                 integrated = shortWindow,
                                 onToggleShuffle = onToggleShuffle, onCycleRepeat = onCycleRepeat,
+                                onCyclePlaybackMode = onCyclePlaybackMode,
                                 onVolumeChange = onVolumeChange, onToggleFavorite = onToggleFavorite,
                             )
                         }
@@ -533,6 +547,7 @@ fun LibraryShell(
                                 onOpenNowPlaying = { showNowPlaying = true },
                                 compact = false,
                                 onToggleShuffle = onToggleShuffle, onCycleRepeat = onCycleRepeat,
+                                onCyclePlaybackMode = onCyclePlaybackMode,
                                 onVolumeChange = onVolumeChange, onToggleFavorite = onToggleFavorite,
                             )
                         }
@@ -552,6 +567,7 @@ fun LibraryShell(
                     onNext = onNext,
                     onToggleShuffle = onToggleShuffle,
                     onCycleRepeat = onCycleRepeat,
+                    onCyclePlaybackMode = onCyclePlaybackMode,
                     onSeek = onSeek,
                     onVolumeChange = onVolumeChange,
                     onSpeedChange = onSpeedChange,
@@ -642,9 +658,16 @@ private fun subPageIndexOf(destination: LibraryDestination): Int = when (destina
 private fun BottomNavigationBar(destination: LibraryDestination, onDestinationChange: (LibraryDestination) -> Unit) {
     val activeTab = tabDestinationOf(destination)
     val reduced = LocalReducedMotion.current
+    val isDark = ResonanceColors.isDark
+    val lensRim = if (isDark) {
+        listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.14f))
+    } else {
+        listOf(Color.White.copy(alpha = 0.88f), ResonanceColors.Primary.copy(alpha = 0.14f), Color.White.copy(alpha = 0.55f))
+    }
     Column(
         Modifier
             .fillMaxWidth()
+            .playerExpansionDockFollowThrough()
             .background(ResonanceColors.CanvasElevated.copy(alpha = 0.96f))
     ) {
         HorizontalDivider(color = ResonanceColors.Divider, thickness = Dp.Hairline)
@@ -655,32 +678,52 @@ private fun BottomNavigationBar(destination: LibraryDestination, onDestinationCh
         ) {
             val itemWidth = maxWidth / destinationItems.size
             val index = destinationItems.indexOfFirst { it.destination == activeTab }.coerceAtLeast(0)
-            val indicatorOffset by animateDpAsState(
-                targetValue = itemWidth * index,
-                animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.78f, stiffness = 400f),
-                label = "navigationLens",
+            val density = LocalDensity.current
+            val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+            val instant = reduced || keyboard
+            // Liquid droplet lens: leading edge springs ahead, trailing edge catches up (see LiquidMotion).
+            val lens = rememberLiquidIndicatorState(
+                selectedIndex = index,
+                count = destinationItems.size,
+                cellWidthPx = with(density) { itemWidth.toPx() },
+                insetPx = with(density) { 4.dp.toPx() },
+                instant = instant,
             )
+            val currentIndex by rememberUpdatedState(index)
             Box(
                 Modifier
-                    .offset(x = indicatorOffset)
-                    .width(itemWidth)
-                    .height(54.dp)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                    .background(ResonanceColors.PrimarySoft, ResonanceShapes.Button)
+                    .matchParentSize()
+                    .padding(vertical = 2.dp)
+                    .liquidIndicator(lens)
+                    .clip(ResonanceShapes.Capsule)
+                    .background(ResonanceColors.PrimarySoft)
+                    .drawWithContent {
+                        drawContent()
+                        val sheen = (lens.liftFraction + lens.stretchFraction * 0.5f).coerceIn(0f, 1f)
+                        val topAlpha = (if (isDark) 0.12f else 0.42f) + sheen * (if (isDark) 0.16f else 0.28f)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.White.copy(alpha = topAlpha), Color.Transparent),
+                                startY = 0f,
+                                endY = size.height * 0.55f,
+                            )
+                        )
+                    }
+                    .border(0.75.dp, Brush.linearGradient(lensRim), ResonanceShapes.Capsule)
             )
-            Row(Modifier.fillMaxWidth().selectableGroup()) {
-                destinationItems.forEach { item ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .liquidIndicatorDrag(
+                        state = lens,
+                        rtl = LocalLayoutDirection.current == LayoutDirection.Rtl,
+                        selectedIndex = { currentIndex },
+                        onSelect = { onDestinationChange(destinationItems[it].destination) },
+                    )
+                    .selectableGroup()
+            ) {
+                destinationItems.forEachIndexed { itemIndex, item ->
                     val selected = activeTab == item.destination
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected && !reduced) 1.08f else 1f,
-                        animationSpec = if (reduced) tween(0) else ResonanceMotionTokens.AppleBouncySpring,
-                        label = "navIconScale",
-                    )
-                    val iconLift by animateDpAsState(
-                        targetValue = if (selected && !reduced) (-1.5).dp else 0.dp,
-                        animationSpec = if (reduced) tween(0) else spring(dampingRatio = 0.72f, stiffness = 420f),
-                        label = "navIconLift",
-                    )
                     Column(
                         Modifier
                             .weight(1f)
@@ -695,11 +738,15 @@ private fun BottomNavigationBar(destination: LibraryDestination, onDestinationCh
                             item.icon,
                             null,
                             Modifier
-                                .offset(y = iconLift)
                                 .size(21.dp)
                                 .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
+                                    if (!instant) {
+                                        val prox = lens.proximityTo(itemIndex)
+                                        val scale = 1f + 0.08f * prox + 0.08f * prox * lens.liftFraction
+                                        scaleX = scale
+                                        scaleY = scale
+                                        translationY = -1.5.dp.toPx() * prox
+                                    }
                                 },
                             tint = if (selected) ResonanceColors.Primary else ResonanceColors.Muted,
                         )
@@ -1066,7 +1113,6 @@ private fun DestinationContent(
     operationInProgress: Boolean,
     onPlayNext: (Track) -> Unit = {},
 ) {
-    val reducedMotion = LocalReducedMotion.current
     val destinationStates = rememberSaveableStateHolder()
     val immediateNavigation = LocalMusicFeatures.current?.instantNavigation == true ||
         androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard
@@ -1077,11 +1123,13 @@ private fun DestinationContent(
     Box(Modifier.fillMaxSize()) {
     ContinuousPageTransition(
         target = destination,
-        modifier = Modifier.fillMaxSize().clipToBounds().testTag("main-page-swipe").horizontalPageSwipe(
-            index = mainTabIndexOf(destination), count = destinationItems.size,
-            enabled = destinationItems.any { it.destination == destination } && LocalTutorial.current?.step == null,
-            onSelect = { onDestinationChange(destinationItems[it].destination) },
-        ),
+        modifier = Modifier.fillMaxSize().testTag("main-page-swipe"),
+        swipePages = if (LocalTutorial.current?.step == null) primaryDestinations else emptyList(),
+        onSwipe = onDestinationChange,
+        isParent = { from, to ->
+            (from == LibraryDestination.Profile && to in profileSubPages) ||
+                (from == LibraryDestination.Recommendations && to == LibraryDestination.RecommendationHistory)
+        },
         immediate = immediateNavigation,
         direction = { from, to ->
             if (from in profileSubPages && to == LibraryDestination.Profile) -1
@@ -1093,7 +1141,6 @@ private fun DestinationContent(
     ) { activeDestination ->
         Box(Modifier.fillMaxSize()) {
         destinationStates.SaveableStateProvider(activeDestination.name) {
-        CompositionLocalProvider(com.resonance.player.platform.LocalBackHandlerActive provides (activeDestination == destination)) {
         when (activeDestination) {
             LibraryDestination.Assistant -> AssistantScreen(compact) { onDestinationChange(LibraryDestination.Library) }
             LibraryDestination.Tasks -> MusicTasksScreen(compact) { onDestinationChange(LibraryDestination.Library) }
@@ -1143,7 +1190,7 @@ private fun DestinationContent(
                 onToggleShuffle = onToggleShuffle,
                 onToggleShufflePlay = onToggleShufflePlay,
                 selectedPlaylistId = selectedPlaylistId,
-                requestedDetail = requestedDetail,
+                requestedDetail = requestedDetail.takeIf { activeDestination == destination },
                 onDetailRequestConsumed = onDetailRequestConsumed,
                 userPlaylists = userPlaylists,
                 onPlaylistSelected = onPlaylistSelected,
@@ -1230,7 +1277,6 @@ private fun DestinationContent(
                 onSaveCustomLyricsFolder = onSaveCustomLyricsFolder,
             )
         }
-    }
     }
     }
     }
@@ -1502,7 +1548,13 @@ private fun LibraryScreen(
     val mistPrimary = ResonanceColors.Primary
     val mistSky = ResonanceColors.Info
     val mistDark = ResonanceColors.isDark
-    if (detail == null) {
+        LibraryDetailTransition(
+            detail = detail,
+            modifier = Modifier.fillMaxSize(),
+            swipeBackEnabled = !isMultiSelectMode && tutorial?.step == null,
+            onBack = { detail = null },
+        ) { activeDetail ->
+    if (activeDetail == null) {
         Canvas(Modifier.fillMaxWidth().height(220.dp)) {
             drawRect(
                 brush = Brush.radialGradient(
@@ -1520,7 +1572,7 @@ private fun LibraryScreen(
     Column(Modifier.fillMaxSize()) {
         // 顶部栏（在非多选的集合详情页内交由 LibraryDetailView 独立掌控，避免双层顶栏）
         val userPlaylistCount = remember(playlists) { playlists.count { it.id != com.resonance.player.model.DAILY_PLAYLIST_ID } }
-        if (detail == null || isMultiSelectMode) Row(
+        if (activeDetail == null || isMultiSelectMode) Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = pagePadding, vertical = if (compactHeight) 0.dp else 6.dp).heightIn(min = 52.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1528,7 +1580,7 @@ private fun LibraryScreen(
                 Text(if (isMultiSelectMode) "批量选择" else "音乐库",
                     style = if (compactHeight) MaterialTheme.typography.titleLarge else if (compact) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
                     color = ResonanceColors.TextPrimary)
-                if (!compactHeight && !isMultiSelectMode && detail == null) Text(
+                if (!compactHeight && !isMultiSelectMode && activeDetail == null) Text(
                     "${libraryTracks.size} 首歌曲 · $userPlaylistCount 个歌单 · ${favoriteTracks.size} 首收藏",
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = ResonanceColors.Muted,
@@ -1632,11 +1684,6 @@ private fun LibraryScreen(
             }
         }
 
-        val reducedMotion = LocalReducedMotion.current
-        LibraryDetailTransition(
-            detail = detail,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-        ) { activeDetail ->
             if (activeDetail != null) {
                 // 详情视图（歌单 / 专辑 / 艺术家 / 收藏）
                 val currentDetailPlaylist = (activeDetail as? LibraryDetail.PlaylistDetail)?.let { d ->
@@ -1679,19 +1726,19 @@ private fun LibraryScreen(
                 EmptyLibrary(onCreatePlaylist = onCreatePlaylist, onImport = { onImport(false) }, message = null,
                     onSearch = onOpenSearch)
             } else {
-                Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxWidth().weight(1f)) {
                     LibraryTabRow(
                         activeTab = activeTab,
                         onSelect = { tab = it.name },
                         compactHeight = compactHeight,
                         modifier = Modifier.padding(horizontal = pagePadding),
                     )
-                    Box(Modifier.fillMaxWidth().weight(1f).testTag("library-page-swipe").horizontalPageSwipe(
-                        index = activeTab.ordinal, count = LibraryTab.entries.size,
-                        enabled = !isMultiSelectMode && tutorial?.step == null,
+                    LibraryTabTransition(
+                        index = activeTab.ordinal,
+                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("library-page-swipe"),
+                        tabs = if (!isMultiSelectMode && tutorial?.step == null) LibraryTab.entries.indices.toList() else emptyList(),
                         onSelect = { tab = LibraryTab.entries[it].name },
-                    )) {
-                      LibraryTabTransition(activeTab.ordinal) { pageIndex ->
+                    ) { pageIndex ->
                         val currentTab = LibraryTab.entries[pageIndex]
                         when (currentTab) {
                             LibraryTab.Tracks -> TrackListTab(
@@ -1740,7 +1787,6 @@ private fun LibraryScreen(
                 }
             }
         }
-    }
     }
 
     }
@@ -2965,6 +3011,7 @@ private fun MiniPlayer(
     integrated: Boolean = false,
     onToggleShuffle: () -> Unit = {},
     onCycleRepeat: () -> Unit = {},
+    onCyclePlaybackMode: (() -> Unit)? = null,
     onVolumeChange: (Float) -> Unit = {},
     onToggleFavorite: (Track) -> Unit = {},
 ) {
@@ -3064,18 +3111,28 @@ private fun MiniPlayer(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 if (wide) {
-                    IconButton(onToggleShuffle) {
+                    val mode = com.resonance.player.model.currentPlaybackPlayMode(playerState.shuffleEnabled, playerState.repeatMode)
+                    IconButton(onCyclePlaybackMode ?: { if (playerState.shuffleEnabled) onToggleShuffle() else onCycleRepeat() }) {
                         Icon(
-                            Icons.Default.Shuffle,
-                            "随机播放",
+                            when (mode) {
+                                com.resonance.player.model.PlaybackPlayMode.ListLoop -> Icons.Default.Repeat
+                                com.resonance.player.model.PlaybackPlayMode.Shuffle -> Icons.Default.Shuffle
+                                com.resonance.player.model.PlaybackPlayMode.RepeatOne -> Icons.Default.RepeatOne
+                            },
+                            "播放模式：${mode.label}",
                             Modifier.size(19.dp),
-                            tint = if (playerState.shuffleEnabled) ResonanceColors.Primary else ResonanceColors.Muted,
+                            tint = if (mode != com.resonance.player.model.PlaybackPlayMode.ListLoop) ResonanceColors.Primary else ResonanceColors.Muted,
                         )
                     }
                 }
                 if (!compact) TactileMiniSkipButton(Icons.Default.SkipPrevious, "上一首", onPrevious)
                 if (integrated) {
-                    IconButton(onTogglePlay) {
+                    val playInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = onTogglePlay,
+                        interactionSource = playInteraction,
+                        modifier = Modifier.liquidButtonPull(maxPull = 6.dp).resonancePressable(playInteraction, pressedScale = 0.86f),
+                    ) {
                         if (playerState.isLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = ResonanceColors.Primary)
                         else AnimatedContent(
                             targetState = isPlaying,
@@ -3099,16 +3156,6 @@ private fun MiniPlayer(
                     TactileMiniPlayButton(isPlaying, onTogglePlay, playerState.isLoading)
                 }
                 TactileMiniSkipButton(Icons.Default.SkipNext, "下一首", onNext)
-                if (wide) {
-                    IconButton(onCycleRepeat) {
-                        Icon(
-                            if (playerState.repeatMode == RepeatMode.One) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                            "循环播放",
-                            Modifier.size(19.dp),
-                            tint = if (playerState.repeatMode != RepeatMode.Off) ResonanceColors.Primary else ResonanceColors.Muted,
-                        )
-                    }
-                }
             }
             if (wide) {
                 Row(

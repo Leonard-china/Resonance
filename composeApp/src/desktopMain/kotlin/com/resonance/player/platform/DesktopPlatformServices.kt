@@ -453,7 +453,8 @@ class DesktopPlatformServices : PlatformServices {
 
     override suspend fun loadDeepSeekConfig(): DeepSeekConfig = withContext(Dispatchers.IO) {
         val settings = musicAssistant.settings()
-        settings.connections.firstOrNull { it.provider == settings.assistantProvider && it.configured }?.let {
+        (settings.connections.firstOrNull { it.provider == settings.assistantProvider && it.configured }
+            ?: settings.connections.firstOrNull { it.configured })?.let {
             return@withContext DeepSeekConfig(it.apiKey, it.baseUrl, it.model, true)
         }
         library.loadDeepSeekConfig()

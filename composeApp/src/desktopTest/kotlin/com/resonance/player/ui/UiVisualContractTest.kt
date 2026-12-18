@@ -8,9 +8,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.*
@@ -868,7 +870,7 @@ class UiVisualContractTest {
                 assertTrue(assertNotNull(inputManager).requestInputMode(androidx.compose.ui.input.InputMode.Touch))
                 frames(2)
                 target.intValue = 1; frames(5)
-                assertEquals(setOf(0, 1), mounted, "Both page trees must survive the crossfade")
+                assertEquals(setOf(0, 1), mounted, "Both page trees must survive the slide")
                 target.intValue = 0; frames(2)
                 assertEquals(1, created[0], "Reversing must reuse the original page and its local state")
                 target.intValue = 2; frames(2); target.intValue = 3; frames(30)
@@ -878,6 +880,197 @@ class UiVisualContractTest {
                 frames(2)
                 target.intValue = 4; frames(3)
                 assertEquals(setOf(4), mounted, "Keyboard navigation must settle immediately")
+            }
+        }
+    }
+
+    @Test fun draggingExposesTheAdjacentPageAndReleaseContinuesFromTheSameSeam() {
+        SwingUtilities.invokeAndWait {
+            val target = mutableIntStateOf(0)
+            var inputManager: androidx.compose.ui.input.InputModeManager? = null
+            ImageComposeScene(320, 180, density = Density(1f)) {
+                val manager = androidx.compose.ui.platform.LocalInputModeManager.current
+                SideEffect { inputManager = manager }
+                ResonanceTheme(ThemeMode.Light) {
+                    ContinuousPageTransition(
+                        target.intValue,
+                        Modifier.fillMaxSize().background(Color.Black),
+                        direction = { from, to -> if (to > from) 1 else -1 },
+                        swipePages = listOf(0, 1),
+                        onSwipe = { target.intValue = it },
+                    ) { page -> Box(Modifier.fillMaxSize().background(if (page == 0) Color.Red else Color.Blue)) }
+                }
+            }.rendering { scene ->
+                var time = 0L
+                fun frames(count: Int) { repeat(count) { time += 16_666_667L; scene.render(time).close() } }
+                fun event(type: PointerEventType, x: Float) {
+                    scene.sendPointerEvent(type, Offset(x, 90f), timeMillis = time / 1_000_000L)
+                    frames(1)
+                }
+                fun seam(): Int {
+                    val row = scene.renderedRow(time, width = 320, y = 90)
+                    val firstBlue = row.indexOf(0xff0000ff.toInt()).let { if (it < 0) row.size else it }
+                    assertTrue(row.take(firstBlue).all { it == 0xffff0000.toInt() })
+                    assertTrue(row.drop(firstBlue).all { it == 0xff0000ff.toInt() }, "Pages must meet with opaque edges")
+                    return firstBlue
+                }
+                frames(3)
+                assertTrue(assertNotNull(inputManager).requestInputMode(androidx.compose.ui.input.InputMode.Touch))
+                frames(2)
+                event(PointerEventType.Press, 270f)
+                event(PointerEventType.Move, 150f)
+                assertEquals(200, seam())
+                assertEquals(0, target.intValue)
+                event(PointerEventType.Move, 190f)
+                assertEquals(240, seam(), "Reversing a drag must move both pages back")
+                event(PointerEventType.Release, 190f)
+                assertEquals(1, target.intValue)
+                assertTrue(seam() <= 240, "Release must continue at or beyond the point reached by the pointer")
+                frames(25)
+                assertEquals(0, seam())
+
+                event(PointerEventType.Press, 100f)
+                event(PointerEventType.Move, 132f)
+                frames(12)
+                assertEquals(32, seam(), "The drag must exceed touch slop while falling short of the commit threshold")
+                event(PointerEventType.Release, 132f)
+                frames(25)
+                assertEquals(1, target.intValue)
+                assertEquals(0, seam(), "A short drag should settle back without switching pages")
+            }
+        }
+    }
+
+    @Test fun librarySwipesBetweenSongsAndPlaylistsAndReturnsFromDetail() {
+        SwingUtilities.invokeAndWait {
+            val destination = mutableStateOf(LibraryDestination.Library)
+            var inputManager: androidx.compose.ui.input.InputModeManager? = null
+            ImageComposeScene(390, 844, density = Density(1f)) {
+                val manager = androidx.compose.ui.platform.LocalInputModeManager.current
+                SideEffect { inputManager = manager }
+                ResonanceTheme(ThemeMode.Light) { ApprovedShell(destination.value) { destination.value = it } }
+            }.rendering { scene ->
+                var time = 0L
+                fun frames(count: Int) { repeat(count) { time += 16_666_667L; scene.render(time).close() } }
+                fun click(label: String) { assertNotNull(scene.node(label).config.getOrNull(SemanticsActions.OnClick)?.action).invoke() }
+                fun swipeHorizontally(from: Float, to: Float) {
+                    fun send(type: PointerEventType, x: Float) {
+                        scene.sendPointerEvent(type, Offset(x, 550f), timeMillis = time / 1_000_000L)
+                        frames(2)
+                    }
+                    send(PointerEventType.Press, from)
+                    for (step in 1..5) send(PointerEventType.Move, from + (to - from) * step / 5)
+                    send(PointerEventType.Release, to)
+                    frames(22)
+                }
+                frames(3)
+                assertTrue(assertNotNull(inputManager).requestInputMode(androidx.compose.ui.input.InputMode.Touch))
+                frames(2)
+                val dock = scene.node("播放").boundsInRoot
+                swipeHorizontally(90f, 305f)
+                assertEquals(true, scene.node("歌曲").config.getOrNull(SemanticsProperties.Selected))
+                swipeHorizontally(305f, 90f)
+                assertEquals(true, scene.node("歌单").config.getOrNull(SemanticsProperties.Selected))
+                val playlist = PreviewLibrary.playlists.first()
+                val label = "打开歌单 ${playlist.name}，${playlist.tracks.size} 首歌曲"
+                val entry = scene.node(label).boundsInRoot
+                click(label)
+                frames(24)
+                assertNotNull(scene.node("播放全部"))
+                swipeHorizontally(90f, 305f)
+                assertEquals(entry, scene.node(label).boundsInRoot)
+                assertEquals(dock, scene.node("播放").boundsInRoot)
+                assertEquals(LibraryDestination.Library, destination.value)
+            }
+        }
+    }
+
+    @Test fun detailPushCoversTheListAndPreservesTheSharedBackdrop() {
+        SwingUtilities.invokeAndWait {
+            val detail = mutableStateOf<String?>(null)
+            var inputManager: androidx.compose.ui.input.InputModeManager? = null
+            ImageComposeScene(320, 180, density = Density(1f)) {
+                val manager = androidx.compose.ui.platform.LocalInputModeManager.current
+                SideEffect { inputManager = manager }
+                ResonanceTheme(ThemeMode.Light) {
+                    LibraryDetailTransition(detail.value, Modifier.fillMaxSize().background(Color.Yellow), onBack = { detail.value = null }) { page ->
+                        if (page == null) Box(Modifier.fillMaxSize().background(Color.Red))
+                        else Box(Modifier.fillMaxWidth().height(30.dp).background(Color.Blue))
+                    }
+                }
+            }.rendering { scene ->
+                var time = 0L
+                val list = 0xffff0000.toInt()
+                val backdrop = 0xffffff00.toInt()
+                fun frames(count: Int) { repeat(count) { time += 16_666_667L; scene.render(time).close() } }
+                fun assertVisibleSplit() {
+                    val row = scene.renderedRow(time, width = 320, y = 90)
+                    val edge = row.indexOf(backdrop)
+                    assertTrue(edge in 1 until row.size, "Both the list and the detail must be visible")
+                    assertTrue(row.take(edge).all { it == list })
+                    assertTrue(row.drop(edge).all { it == backdrop })
+                }
+                frames(3)
+                assertTrue(assertNotNull(inputManager).requestInputMode(androidx.compose.ui.input.InputMode.Touch))
+                frames(2)
+                detail.value = "playlist"
+                frames(5)
+                assertVisibleSplit()
+                frames(24)
+                assertTrue(scene.renderedRow(time, width = 320, y = 90).all { it == backdrop })
+                detail.value = null
+                frames(5)
+                assertVisibleSplit()
+                frames(24)
+                assertTrue(scene.renderedRow(time, width = 320, y = 90).all { it == list })
+            }
+        }
+    }
+
+    private fun ImageComposeScene.renderedRow(time: Long, width: Int, y: Int): IntArray = render(time).use { image ->
+        assertNotNull(image.encodeToData()).use { data ->
+            javax.imageio.ImageIO.read(data.bytes.inputStream()).getRGB(0, y, width, 1, null, 0, width)
+        }
+    }
+
+    @Test fun rapidNavigationKeepsTheViewportCoveredThroughTheLastFrame() {
+        SwingUtilities.invokeAndWait {
+            val width = 317
+            val destination = mutableIntStateOf(0)
+            val colors = listOf(Color.Red, Color.Green, Color.Blue)
+            val argb = listOf(0xffff0000.toInt(), 0xff00ff00.toInt(), 0xff0000ff.toInt())
+            var inputManager: androidx.compose.ui.input.InputModeManager? = null
+            ImageComposeScene(width, 120, density = Density(1f)) {
+                val manager = androidx.compose.ui.platform.LocalInputModeManager.current
+                SideEffect { inputManager = manager }
+                ResonanceTheme(ThemeMode.Dark) {
+                    ContinuousPageTransition(destination.intValue, Modifier.fillMaxSize().background(Color.Black),
+                        direction = { from, to -> if (to > from) 1 else -1 }) { page ->
+                        Box(Modifier.fillMaxSize().background(colors[page]))
+                    }
+                }
+            }.rendering { scene ->
+                var time = 0L
+                fun nextRow(): IntArray {
+                    time += 8_333_333L
+                    return scene.renderedRow(time, width, 60).also { row ->
+                        assertTrue(row.all { it in argb }, "Viewport exposed its background at ${time / 1_000_000}ms")
+                    }
+                }
+                repeat(3) { nextRow() }
+                assertTrue(assertNotNull(inputManager).requestInputMode(androidx.compose.ui.input.InputMode.Touch))
+                repeat(3) { nextRow() }
+                for (page in listOf(1, 0, 2, 1)) {
+                    destination.intValue = page
+                    repeat(6) { nextRow() }
+                }
+                var solidSeen = false
+                repeat(48) {
+                    val solid = nextRow().all { it == argb[1] }
+                    assertTrue(!solidSeen || solid, "A completed transition must never repaint a departing page")
+                    solidSeen = solidSeen || solid
+                }
+                assertTrue(solidSeen)
             }
         }
     }

@@ -114,6 +114,64 @@ class PlaybackStateStore(
         }
     }
 
+    /**
+     * Synchronizes UI track & loudness state after the native player (e.g. Bluetooth/wired headset,
+     * notification, or auto-advance) has already transitioned to [track].
+     * Never calls services.setPlaying(false): transient buffering during a native track switch must
+     * never pause ExoPlayer.
+     */
+    fun followNativeTrack(
+        track: Track,
+        playlistId: String?,
+        currentlyPlaying: Boolean,
+        analyzeLoudness: Boolean = true,
+    ) {
+        if (closed) return
+        userPlayIntent = currentlyPlaying
+        if (expectedNativeTrack == track.id) expectedNativeTrack = null
+        else if (expectedNativeTrack != null) expectedNativeTrack = null
+        services.cancelVolumeCalibration()
+        val request = ++generation
+        val volumeVersion = volumeRevision
+        val gainVersion = gainRevision
+        audioJob?.cancel()
+        pendingStart = null
+        state.value = state.value.copy(
+            currentTrack = track,
+            isPreparing = false,
+            isBuffering = false,
+            isPlaying = currentlyPlaying,
+            progress = 0f,
+            positionMs = 0L,
+            isCurrentTrackCalibrated = false,
+        )
+        audioJob = scope.launch {
+            try {
+                val volume = services.loadGlobalVolume()
+                val automatic = services.isAutoLoudnessEnabled()
+                val cached = if (automatic) services.loadAutoLoudnessGain(track) else null
+                val initialGain = if (automatic) cached ?: 0f else 0f
+                coroutineContext.ensureActive()
+                if (request != generation) return@launch
+                if (volumeVersion == volumeRevision) {
+                    services.setVolume(volume)
+                    state.value = state.value.copy(volume = volume)
+                }
+                if (gainVersion == gainRevision) applyGain(initialGain, false)
+                state.value = state.value.copy(autoLoudnessEnabled = automatic)
+                if (analyzeLoudness && !track.id.startsWith("together:") && automatic && cached == null) {
+                    val analyzed = services.analyzeAndCacheLoudnessGain(track)
+                    coroutineContext.ensureActive()
+                    if (request == generation && gainVersion == gainRevision) applyGain(analyzed, false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (request == generation) onError(error)
+            }
+        }
+    }
+
     fun setUserPlayIntent(playing: Boolean) {
         if (closed) return
         userPlayIntent = playing

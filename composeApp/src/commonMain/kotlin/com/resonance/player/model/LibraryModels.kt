@@ -106,10 +106,47 @@ enum class RepeatMode {
     One,
 }
 
+enum class PlaybackPlayMode(val label: String) {
+    ListLoop("列表循环"),
+    Shuffle("随机播放"),
+    RepeatOne("单曲循环"),
+}
+
 data class PlaybackModePreference(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.Off,
 )
+
+fun currentPlaybackPlayMode(shuffleEnabled: Boolean, repeatMode: RepeatMode): PlaybackPlayMode = when {
+    shuffleEnabled -> PlaybackPlayMode.Shuffle
+    repeatMode == RepeatMode.One -> PlaybackPlayMode.RepeatOne
+    else -> PlaybackPlayMode.ListLoop
+}
+
+fun nextPlaybackMode(shuffleEnabled: Boolean, repeatMode: RepeatMode): PlaybackModePreference = when (currentPlaybackPlayMode(shuffleEnabled, repeatMode)) {
+    PlaybackPlayMode.ListLoop -> PlaybackModePreference(shuffleEnabled = true, repeatMode = RepeatMode.All)
+    PlaybackPlayMode.Shuffle -> PlaybackModePreference(shuffleEnabled = false, repeatMode = RepeatMode.One)
+    PlaybackPlayMode.RepeatOne -> PlaybackModePreference(shuffleEnabled = false, repeatMode = RepeatMode.All)
+}
+
+/** Shared next/previous selection: in shuffle mode both next and previous pick a random different track. */
+fun resolveSkipTrackIndex(
+    size: Int,
+    currentIndex: Int,
+    direction: Int,
+    shuffleEnabled: Boolean,
+    random: kotlin.random.Random = kotlin.random.Random.Default,
+): Int {
+    if (size <= 0) return -1
+    val safeCurrent = currentIndex.coerceIn(0, size - 1)
+    if (size == 1) return 0
+    if (shuffleEnabled) {
+        val pick = random.nextInt(size - 1)
+        return if (pick >= safeCurrent) pick + 1 else pick
+    }
+    val step = if (direction >= 0) 1 else -1
+    return (safeCurrent + step).mod(size)
+}
 
 enum class ThemeMode {
     Dark,

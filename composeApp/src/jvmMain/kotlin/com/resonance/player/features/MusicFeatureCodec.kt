@@ -5,12 +5,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object MusicFeatureCodec {
+    private fun safeDecrypt(raw: String, decrypt: (String) -> String): String =
+        if (raw.isBlank()) "" else runCatching { decrypt(raw) }.getOrDefault("")
+
     fun settings(json: JSONObject?, decrypt: (String) -> String = { it }): MusicFeatureSettings {
         if (json == null) return MusicFeatureSettings()
         val connections = json.optJSONArray("connections")?.let { a -> (0 until a.length()).mapNotNull { i ->
             val c = a.optJSONObject(i) ?: return@mapNotNull null
             val provider = AiProvider.entries.firstOrNull { it.name == c.optString("provider") } ?: return@mapNotNull null
-            AiConnection(provider, c.optString("baseUrl", provider.url), c.optString("model", provider.defaultModel), decrypt(c.optString("key")), c.optBoolean("vision", provider != AiProvider.DeepSeek))
+            AiConnection(provider, c.optString("baseUrl", provider.url), c.optString("model", provider.defaultModel), safeDecrypt(c.optString("key"), decrypt), c.optBoolean("vision", provider != AiProvider.DeepSeek))
         } }?.takeIf { it.isNotEmpty() } ?: MusicFeatureSettings().connections
         return MusicFeatureSettings(connections,
             AiProvider.entries.firstOrNull { it.name == json.optString("assistant") } ?: AiProvider.Qwen,
@@ -21,7 +24,7 @@ object MusicFeatureCodec {
             json.optBoolean("floatingLyrics"), json.optBoolean("floatingLyricsLocked"), json.optInt("floatingLyricsSize", 24).coerceIn(14, 56),
             json.optString("translationLanguage", "中文").take(40),
             LyricDisplay.entries.firstOrNull { it.name == json.optString("lyricDisplay") } ?: LyricDisplay.Bilingual,
-            decrypt(json.optString("bilibiliCookie")), decrypt(json.optString("speechApiKey")),
+            safeDecrypt(json.optString("bilibiliCookie"), decrypt), safeDecrypt(json.optString("speechApiKey"), decrypt),
             json.optString("speechUrl", "wss://dashscope.aliyuncs.com/api-ws/v1/inference"), json.optInt("monthlySpeechSeconds", 3600).coerceIn(60, 360000),
             ScreenshotRecognition.entries.firstOrNull { it.name == json.optString("screenshotRecognition") } ?: ScreenshotRecognition.LocalOcr,
             RecommendationMode.entries.firstOrNull { it.name == json.optString("recommendationMode") } ?: RecommendationMode.Source,

@@ -36,7 +36,11 @@ class LibraryDetailTransitionTest {
             ResonanceTheme(mode, reducedMotion = reducedMotion) {
                 canvas = ResonanceColors.Canvas
                 Box(Modifier.size(280.dp).background(Color.Black).testTag("root")) {
-                    LibraryDetailTransition(detail.value, Modifier.size(240.dp).testTag("viewport")) { page ->
+                    LibraryDetailTransition(
+                        detail.value,
+                        Modifier.size(240.dp).background(canvas).testTag("viewport"),
+                        onBack = { detail.value = null },
+                    ) { page ->
                         if (page == null) Box(Modifier.fillMaxSize().requiredWidth(400.dp).background(Color.Red))
                         else Box(Modifier.size(24.dp).background(Color.Blue).testTag("detail-marker"))
                     }
@@ -51,7 +55,6 @@ class LibraryDetailTransitionTest {
     }
 
     private fun settleTransition() {
-        // Spring duration depends on displacement/density; a fixed 400ms isn't an idle signal.
         val before = ui.mainClock.currentTime
         ui.mainClock.autoAdvance = true
         try { ui.waitForIdle() } finally { ui.mainClock.autoAdvance = false }
@@ -70,41 +73,36 @@ class LibraryDetailTransitionTest {
         assertEquals(expected.blue, actual.blue, 0.02f)
     }
 
-    @Test fun openingCrossfadesBothPagesAndClipsAtTheViewport() {
+    @Test fun openingCoversTheListAndClipsAtTheViewport() {
         show()
         ui.runOnIdle { detail.value = "playlist" }
         ui.mainClock.advanceTimeByFrame()
         ui.mainClock.advanceTimeBy(80)
-        // Sample inside the incoming panel's actual visible region, not at an assumed spring position.
         val viewport = ui.onNodeWithTag("viewport").fetchSemanticsNode().boundsInRoot
         val incoming = ui.onNodeWithTag("detail-marker").fetchSemanticsNode().boundsInRoot
         assertTrue("Incoming detail must already be visible", incoming.width > 0 && incoming.left < viewport.right)
-        val insideIncoming = ((incoming.left + viewport.right) / 2 - viewport.left) / viewport.width
-        val blended = color("viewport", insideIncoming, 0.8f)
-        assertTrue("Old page should be fading: $blended", blended.red in 0.01f..0.99f)
-        assertEquals(0f, blended.green, 0.02f)
-        assertEquals(0f, blended.blue, 0.02f)
+        val split = (incoming.left - viewport.left) / viewport.width
+        assertTrue("Incoming detail must enter from the right", split > 0f && split < 1f)
+        assertColor(Color.Red, color("viewport", split / 2, 0.8f))
+        assertColor(canvas, color("viewport", (1 + split) / 2, 0.8f))
         val evidence = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("detail-transition-verified.png")
         evidence.outputStream().use { ui.onNodeWithTag("root").captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         assertColor(Color.Black, color("root", 0.95f, 0.8f))
         settleTransition()
-        // After both moving layers settle, the transparent detail exposes its parent canvas.
-        assertColor(Color.Black, color("viewport", 0.5f, 0.8f))
+        assertColor(canvas, color("viewport", 0.5f, 0.8f))
         val settled = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("detail-transition-settled.png")
         settled.outputStream().use { ui.onNodeWithTag("root").captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    @Test fun returningCrossfadeSettlesToTheListInDarkMode() {
+    @Test fun returningRevealsTheListFromTheLeftInDarkMode() {
         show(ThemeMode.Dark)
         ui.runOnIdle { detail.value = "playlist" }
         settleTransition()
         ui.runOnIdle { detail.value = null }
         ui.mainClock.advanceTimeByFrame()
         ui.mainClock.advanceTimeBy(48)
-        val blended = color("viewport", 0.9f, 0.8f)
-        assertTrue("Returning list should be entering: $blended", blended.red in 0.01f..0.99f)
-        assertEquals(0f, blended.green, 0.02f)
-        assertEquals(0f, blended.blue, 0.02f)
+        assertColor(Color.Red, color("viewport", 0.05f, 0.8f))
+        assertColor(canvas, color("viewport", 0.95f, 0.8f))
         settleTransition()
         assertColor(Color.Red, color("viewport", 0.5f, 0.8f))
     }
@@ -119,15 +117,13 @@ class LibraryDetailTransitionTest {
         assertColor(Color.Black, color("root", 0.95f, 0.8f))
     }
 
-    @Test fun reducedMotionDoesNotCrossfadeBothPagesTogether() {
+    @Test fun reducedMotionShowsTheDetailImmediately() {
         show(reducedMotion = true)
         ui.runOnIdle { detail.value = "playlist" }
         ui.mainClock.advanceTimeByFrame()
         ui.mainClock.advanceTimeBy(112)
-        val mid = color("viewport", 0.5f, 0.8f)
-        assertTrue("Old red list bleeds through: $mid", mid.red <= canvas.red + 0.02f)
-        assertTrue("Old list must no longer tint the incoming page", kotlin.math.abs(mid.red - mid.green) < 0.08f)
+        assertColor(canvas, color("viewport", 0.5f, 0.8f))
         settleTransition()
-        assertColor(Color.Black, color("viewport", 0.5f, 0.8f))
+        assertColor(canvas, color("viewport", 0.5f, 0.8f))
     }
 }

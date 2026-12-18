@@ -23,12 +23,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import com.resonance.player.design.GenerativeAlbumSleeve
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -229,7 +235,9 @@ internal fun MusicFeatureSettingsSection(section: SettingsSection) {
 @Composable
 private fun AiConnectionEditor(feature: MusicFeatureController) {
     val settings = feature.settings
-    var provider by rememberSaveable { mutableStateOf(settings.assistantProvider.name) }
+    val configuredFallback = settings.connections.firstOrNull { it.provider == settings.assistantProvider && it.configured }
+        ?: settings.connections.firstOrNull { it.configured }
+    var provider by rememberSaveable { mutableStateOf((configuredFallback?.provider ?: settings.assistantProvider).name) }
     val selected = AiProvider.entries.first { it.name == provider }
     val initial = settings.connections.firstOrNull { it.provider == selected } ?: AiConnection(selected)
     val existingDraft = AiDraftStore.get(selected)
@@ -237,44 +245,92 @@ private fun AiConnectionEditor(feature: MusicFeatureController) {
     var model by remember(selected, initial.model) { mutableStateOf(existingDraft?.model ?: initial.model) }
     var key by remember(selected, initial.apiKey) { mutableStateOf(existingDraft?.apiKey ?: initial.apiKey) }
     var vision by remember(selected, initial.vision) { mutableStateOf(existingDraft?.vision ?: initial.vision) }
+    var showKey by remember(selected) { mutableStateOf(false) }
+    var testing by remember(selected) { mutableStateOf(false) }
+    var inlineStatus by remember(selected) { mutableStateOf<Pair<Boolean, String>?>(null) }
     fun syncDraft(newUrl: String = url, newModel: String = model, newKey: String = key, newVision: Boolean = vision) {
         AiDraftStore.save(selected, AiConnectionDraft(newUrl, newModel, newKey, newVision))
+    }
+    fun buildConnection(): AiConnection = AiConnection(
+        provider = selected,
+        baseUrl = url.trim(),
+        model = model.trim(),
+        apiKey = sanitizeApiKey(key),
+        vision = vision,
+    )
+    fun saveAndActivate(connection: AiConnection, setAsVision: Boolean = false) {
+        val current = feature.settings
+        val updatedConnections = current.connections.filterNot { it.provider == selected } + connection
+        val currentVisionConfigured = current.connections.any { it.provider == current.visionProvider && it.configured && it.vision }
+        val nextSettings = current.copy(
+            connections = updatedConnections,
+            assistantProvider = if (connection.configured) selected else current.assistantProvider,
+            visionProvider = when {
+                setAsVision && connection.vision -> selected
+                connection.configured && connection.vision && !currentVisionConfigured -> selected
+                else -> current.visionProvider
+            },
+            screenshotRecognition = if (setAsVision && connection.vision) ScreenshotRecognition.CloudApi else current.screenshotRecognition,
+        )
+        feature.save(nextSettings)
+        AiDraftStore.clear(selected)
     }
 
     val defaultConnection = remember(selected) { AiConnection(selected) }
     val candidateModels = when (selected) {
         AiProvider.Qwen -> listOf("qwen-plus", "qwen-turbo", "qwen-max", "qwen3-vl-flash")
-        AiProvider.DeepSeek -> listOf("deepseek-chat", "deepseek-reasoner")
+        AiProvider.DeepSeek -> listOf("deepseek-flash", "deepseek-chat", "deepseek-reasoner")
         AiProvider.Doubao -> listOf("doubao-pro-32k", "doubao-lite-32k", "doubao-vision-pro-32k")
         AiProvider.Custom -> emptyList()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val activeAssistant = settings.connections.firstOrNull { it.provider == settings.assistantProvider && it.configured }
+            ?: settings.connections.firstOrNull { it.configured }
+        Text(
+            text = if (activeAssistant != null) {
+                "当前助手：${activeAssistant.provider.label}（${activeAssistant.model}） · 截图识别：${if (settings.screenshotRecognition == ScreenshotRecognition.LocalOcr) "本地 OCR" else settings.visionProvider.label}"
+            } else {
+                "当前尚未启用任何模型，请填写 API Key 后点击「保存并启用」"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (activeAssistant != null) ResonanceColors.Primary else MaterialTheme.colorScheme.error,
+        )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).tutorialTarget(TutorialTarget.AiConfig),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AiProvider.entries.forEach { p -> FilterChip(selected == p, { provider = p.name }, label = { Text(p.label) }) }
+            AiProvider.entries.forEach { p ->
+                val pConfigured = settings.connections.any { it.provider == p && it.configured }
+                val isCurrent = activeAssistant?.provider == p
+                val chipLabel = buildString {
+                    append(p.label)
+                    if (isCurrent) append(" · 当前")
+                    else if (pConfigured) append(" ✓")
+                }
+                FilterChip(selected == p, { provider = p.name }, label = { Text(chipLabel) })
+            }
         }
         OutlinedTextField(url, { url = it; syncDraft(newUrl = it) }, label = { Text("HTTPS API 地址") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(model, { model = it; syncDraft(newModel = it) }, label = { Text(if (selected == AiProvider.Doubao) "模型名称或推理接入点 ID" else "模型名称") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        Text("常用推荐模型（点击填入）：", style = MaterialTheme.typography.labelSmall, color = ResonanceColors.Muted)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            candidateModels.forEach { candidate ->
-                FilterChip(
-                    selected = model == candidate,
-                    onClick = {
-                        model = candidate
-                        if (candidate.contains("vl", ignoreCase = true) || candidate.contains("vision", ignoreCase = true)) {
-                            vision = true
-                        }
-                        syncDraft(newModel = candidate, newVision = if (candidate.contains("vl", ignoreCase = true) || candidate.contains("vision", ignoreCase = true)) true else vision)
-                    },
-                    label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
-                )
+        if (candidateModels.isNotEmpty()) {
+            Text("常用推荐模型（点击填入）：", style = MaterialTheme.typography.labelSmall, color = ResonanceColors.Muted)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                candidateModels.forEach { candidate ->
+                    FilterChip(
+                        selected = model == candidate,
+                        onClick = {
+                            model = candidate
+                            val nextVision = if (candidate.contains("vl", ignoreCase = true) || candidate.contains("vision", ignoreCase = true)) true else vision
+                            vision = nextVision
+                            syncDraft(newModel = candidate, newVision = nextVision)
+                        },
+                        label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -287,21 +343,97 @@ private fun AiConnectionEditor(feature: MusicFeatureController) {
                 Text("恢复默认地址与模型")
             }
         }
-        OutlinedTextField(key, { key = it; syncDraft(newKey = it) }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(
+            value = key,
+            onValueChange = { key = it; syncDraft(newKey = it) },
+            label = { Text("API Key（支持直接粘贴）") },
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showKey = !showKey }) {
+                    Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, if (showKey) "隐藏 Key" else "显示 Key")
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
         ToggleSetting("该模型支持图片输入", vision) { vision = it; syncDraft(newVision = it) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                val c = AiConnection(selected, url.trim(), model.trim(), key.trim(), vision)
-                feature.save(settings.copy(connections = settings.connections.filterNot { it.provider == selected } + c))
-                AiDraftStore.clear(selected)
-                feature.message = "模型配置已保存"
-            }) { Text("保存") }
-            TextButton(onClick = { feature.launch { feature.message = feature.assistant?.testConnection(AiConnection(selected, url.trim(), model.trim(), key.trim(), vision)).orEmpty() } }, enabled = key.isNotBlank() && model.isNotBlank(), modifier = Modifier.tutorialTarget(TutorialTarget.AiTest)) { Text("测试连接") }
+        val draftConnection = buildConnection()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    val c = buildConnection()
+                    key = c.apiKey
+                    url = c.baseUrl
+                    model = c.model
+                    saveAndActivate(c)
+                    val msg = if (c.configured) "已保存并启用 ${selected.label}（${c.model}）"
+                        else "已保存草稿（请确认地址以 https:// 开头并填写模型和 API Key）"
+                    inlineStatus = c.configured to msg
+                    feature.message = msg
+                },
+            ) { Text("保存并启用") }
+            OutlinedButton(
+                onClick = {
+                    val c = buildConnection()
+                    key = c.apiKey
+                    url = c.baseUrl
+                    model = c.model
+                    testing = true
+                    inlineStatus = null
+                    feature.launch {
+                        try {
+                            val result = feature.assistant?.testConnection(c).orEmpty().ifBlank { "连接成功" }
+                            saveAndActivate(c)
+                            val okMsg = "$result · 已自动保存并启用"
+                            inlineStatus = true to okMsg
+                            feature.message = okMsg
+                        } catch (error: Exception) {
+                            val errMsg = error.message ?: "连接测试失败"
+                            inlineStatus = false to errMsg
+                            feature.message = errMsg
+                        } finally {
+                            testing = false
+                        }
+                    }
+                },
+                enabled = !testing && draftConnection.configured,
+                modifier = Modifier.tutorialTarget(TutorialTarget.AiTest),
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("测试中…")
+                } else {
+                    Text("测试连接")
+                }
+            }
         }
-        Text("音乐助手：${settings.assistantProvider.label} · 图片识别：${if (settings.screenshotRecognition == ScreenshotRecognition.LocalOcr) "本地 OCR" else settings.visionProvider.label}", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { feature.save(feature.settings.copy(assistantProvider = selected)) }) { Text("用于音乐管理") }
-            TextButton(onClick = { feature.save(feature.settings.copy(visionProvider = selected, screenshotRecognition = ScreenshotRecognition.CloudApi)) }, enabled = vision) { Text("用于截图识别") }
+        inlineStatus?.let { (ok, text) ->
+            Surface(
+                color = if (ok) ResonanceColors.PrimarySoft else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) ResonanceColors.Primary else MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+        }
+        if (vision) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = {
+                        val c = buildConnection()
+                        saveAndActivate(c, setAsVision = true)
+                        inlineStatus = true to "已设为云端截图识别模型：${selected.label}"
+                        feature.message = "已设为云端截图识别模型"
+                    },
+                    enabled = draftConnection.configured,
+                ) { Text("同时用于云端截图识别") }
+            }
         }
     }
 }
@@ -371,11 +503,30 @@ private fun AssistantWelcome(onPrompt: (String) -> Unit) {
     }
 }
 
+private fun formatAssistantText(raw: String): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    while (i < raw.length) {
+        if (i + 1 < raw.length && raw[i] == '*' && raw[i + 1] == '*') {
+            val end = raw.indexOf("**", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    append(raw.substring(i + 2, end))
+                }
+                i = end + 2
+                continue
+            }
+        }
+        append(raw[i])
+        i++
+    }
+}
+
 @Composable
 internal fun AssistantScreen(compact: Boolean, onBack: () -> Unit) {
     val feature = LocalMusicFeatures.current ?: return
     val assistant = feature.assistant ?: return
     val tutorial = LocalTutorial.current
+    val clipboard = LocalClipboardManager.current
     val state by assistant.state.collectAsState()
     var input by rememberSaveable { mutableStateOf("") }
     var images by remember { mutableStateOf(emptyList<AiImage>()) }
@@ -383,14 +534,16 @@ internal fun AssistantScreen(compact: Boolean, onBack: () -> Unit) {
     var showActions by remember { mutableStateOf(false) }
     val inputInteraction = remember { MutableInteractionSource() }
 
-    val activeConnection = feature.settings.connections.firstOrNull { it.provider == feature.settings.assistantProvider }
-    val activeModelName = activeConnection?.model?.ifBlank { null } ?: "默认模型"
+    val activeConnection = feature.settings.connections.firstOrNull { it.provider == feature.settings.assistantProvider && it.configured }
+        ?: feature.settings.connections.firstOrNull { it.configured }
+    val activeModelName = activeConnection?.let { "${it.provider.label} (${it.model.ifBlank { it.provider.defaultModel }})" } ?: "未配置模型"
 
     val byId = remember(feature.library) { feature.library.associateBy(Track::id) }
     val listState = rememberLazyListState()
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.size - 1)
+    LaunchedEffect(state.messages.size, state.streamingReply.length / 40) {
+        val total = state.messages.size + if (state.streamingReply.isNotBlank()) 1 else 0
+        if (total > 0) {
+            listState.animateScrollToItem(total - 1)
         }
     }
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
@@ -428,6 +581,14 @@ internal fun AssistantScreen(compact: Boolean, onBack: () -> Unit) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("音乐助手", style = MaterialTheme.typography.headlineSmall, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("assistant-title"))
+                Text(
+                    text = if (activeConnection != null) activeModelName else "未配置 API Key · 点右上角设置填写",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeConnection != null) ResonanceColors.Muted else MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { feature.onNavigate(LibraryDestination.Settings) },
+                )
             }
             if (!compact) headerActions() else {
                 IconButton(onClick = { feature.launch { assistant.createSession() } }, modifier = Modifier.glassControlSurface()) {
@@ -443,40 +604,135 @@ internal fun AssistantScreen(compact: Boolean, onBack: () -> Unit) {
                 }
             }
         }
+        if (activeConnection == null) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().clickable { feature.onNavigate(LibraryDestination.Settings) },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Default.Key, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                    Text(
+                        "尚未启用 AI 模型，点此前往设置填写 API Key 并点击「保存并启用」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
         if (state.task.running) MusicTaskProgress(state.task.progress, assistant::cancel)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (state.messages.isEmpty() && !state.task.running) item(key = "assistant-welcome") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { AssistantWelcome { input = it } }
             }
-            items(state.messages.withIndex().toList(), key = { "chat-${it.index}" }, contentType = { it.value.role }) { (_, item) ->
+            items(state.messages.withIndex().toList(), key = { "chat-${it.index}" }, contentType = { it.value.role }) { (index, item) ->
                 val user = item.role == "user"
                 val music = remember(item.content, byId, user) {
                     if (user) AssistantMusicContent(item.content, emptyList()) else resolveAssistantMusic(item.content, byId)
                 }
+                val isFailedReply = !user && item.content.startsWith("处理未完成：")
+                val isLastMessage = index == state.messages.lastIndex
+                val lastUserPrompt = remember(state.messages, index) {
+                    if (isFailedReply && isLastMessage) state.messages.take(index).lastOrNull { it.role == "user" }?.content else null
+                }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
                     Surface(
-                        color = if (user) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        shape = if (user) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp) else MaterialTheme.shapes.medium,
+                        color = when {
+                            user -> MaterialTheme.colorScheme.primaryContainer
+                            isFailedReply -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            else -> Color.Transparent
+                        },
+                        shape = if (user) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp) else RoundedCornerShape(14.dp),
                     ) {
                         Text(
-                            music.text,
-                            Modifier.padding(horizontal = if (user) 16.dp else 0.dp, vertical = 10.dp),
+                            if (user) AnnotatedString(music.text) else formatAssistantText(music.text),
+                            Modifier.padding(horizontal = if (user || isFailedReply) 14.dp else 0.dp, vertical = 10.dp),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (user) MaterialTheme.colorScheme.onPrimaryContainer else ResonanceColors.TextPrimary,
+                            color = when {
+                                user -> MaterialTheme.colorScheme.onPrimaryContainer
+                                isFailedReply -> MaterialTheme.colorScheme.onErrorContainer
+                                else -> ResonanceColors.TextPrimary
+                            },
                         )
                     }
                     if (music.tracks.isNotEmpty()) AssistantMusicAttachment(music.tracks,
                         onPlay = { feature.playRecommendation(it, music.tracks) }, onAppend = feature.onAppendQueue)
-                    if (!user) Text("回复自 ${item.model?.takeIf(String::isNotBlank) ?: activeModelName}",
-                        style = MaterialTheme.typography.labelSmall, color = ResonanceColors.Dim,
-                        modifier = Modifier.padding(top = 6.dp))
+                    if (!user) {
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "回复自 ${item.model?.takeIf(String::isNotBlank) ?: activeModelName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ResonanceColors.Dim,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "复制",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ResonanceColors.Muted,
+                                modifier = Modifier.clickable {
+                                    clipboard.setText(AnnotatedString(music.text))
+                                    feature.message = "已复制回复内容"
+                                }.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                            if (isFailedReply && !state.task.running) {
+                                if (!lastUserPrompt.isNullOrBlank()) {
+                                    Text(
+                                        "重试",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ResonanceColors.Primary,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.clickable {
+                                            feature.launch { assistant.chat(lastUserPrompt); feature.onReload() }
+                                        }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Text(
+                                    "检查模型设置",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ResonanceColors.Primary,
+                                    modifier = Modifier.clickable {
+                                        feature.onNavigate(LibraryDestination.Settings)
+                                    }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (state.streamingReply.isNotBlank()) {
+                item(key = "chat-streaming") {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+                        Text(
+                            formatAssistantText(state.streamingReply),
+                            Modifier.padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ResonanceColors.TextPrimary,
+                        )
+                        Text(
+                            "正在生成 · $activeModelName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ResonanceColors.Primary,
+                        )
+                    }
                 }
             }
             items(state.actions.filter { it.kind.startsWith("suggest_") }, key = AssistantAction::id) { action ->
                 FilledTonalButton(onClick = { feature.launch { feature.onAction(action); assistant.acknowledgeAction(action.id) } }, enabled = !state.task.running) { Text(action.label) }
             }
             if (feature.message.isNotBlank()) item { Text(feature.message, color = MaterialTheme.colorScheme.primary) }
-            if (!state.task.running && state.task.message.isNotBlank()) item { Text(state.task.message, style = MaterialTheme.typography.bodySmall) }
+            if (!state.task.running && state.task.message.isNotBlank() && state.task.message != "处理完成") item { Text(state.task.message, style = MaterialTheme.typography.bodySmall, color = ResonanceColors.Muted) }
         }
         if (images.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("已选择 ${images.size} 个截图片段 · ${feature.settings.screenshotRecognition.label}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -495,27 +751,46 @@ internal fun AssistantScreen(compact: Boolean, onBack: () -> Unit) {
                     minLines = 1, maxLines = 4,
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-                IconButton(
-                    onClick = {
-                        val text = input; val attachments = images; input = ""; images = emptyList()
-                        feature.launch { assistant.chat(text, attachments); feature.onReload(); tutorial?.event(TutorialCompletion.ChatSent) }
-                    },
-                    enabled = canSend,
-                    modifier = Modifier.tutorialTarget(TutorialTarget.AssistantSend),
-                ) {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (canSend) ResonanceColors.Primary else ResonanceColors.Soft),
-                        contentAlignment = Alignment.Center,
+                if (state.task.running) {
+                    IconButton(onClick = { assistant.cancel() }) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.errorContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.Stop,
+                                "停止生成",
+                                Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            val text = input; val attachments = images; input = ""; images = emptyList()
+                            feature.launch { assistant.chat(text, attachments); feature.onReload(); tutorial?.event(TutorialCompletion.ChatSent) }
+                        },
+                        enabled = canSend,
+                        modifier = Modifier.tutorialTarget(TutorialTarget.AssistantSend),
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            "发送",
-                            Modifier.size(18.dp),
-                            tint = if (canSend) MaterialTheme.colorScheme.onPrimary else ResonanceColors.Dim,
-                        )
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (canSend) ResonanceColors.Primary else ResonanceColors.Soft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                "发送",
+                                Modifier.size(18.dp),
+                                tint = if (canSend) MaterialTheme.colorScheme.onPrimary else ResonanceColors.Dim,
+                            )
+                        }
                     }
                 }
             }

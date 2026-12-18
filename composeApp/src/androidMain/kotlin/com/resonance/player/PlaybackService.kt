@@ -2,13 +2,16 @@ package com.resonance.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -20,7 +23,10 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.resonance.player.audio.AndroidLoudnessAnalyzer
+import com.resonance.player.model.durationTextToSeconds
+import com.resonance.player.model.resolveSkipTrackIndex
 import com.resonance.player.playback.PlaybackSnapshot
 import com.resonance.player.playback.PlaybackSnapshotCodec
 import kotlinx.coroutines.*
@@ -28,13 +34,14 @@ import kotlinx.coroutines.*
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private var overlay: com.resonance.player.features.AndroidLyricsOverlay? = null
+    private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private val preamp = com.resonance.player.audio.PreampAudioProcessor()
     private var baseMasterVolume = 1f
     private var appliedGainDb = 0f
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sleep = com.resonance.player.playback.PlaybackSleepTimer(audioScope,
-        onExpire = { mediaSession?.player?.let { player -> player.pause(); (player as? ExoPlayer)?.pauseAtEndOfMediaItems = false } }, nowMs = android.os.SystemClock::elapsedRealtime,
+        onExpire = { exoPlayer?.let { player -> player.pause(); player.pauseAtEndOfMediaItems = false } }, nowMs = android.os.SystemClock::elapsedRealtime,
         mutableState = sleepTimerState)
     private var trackAudioJob: Job? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -48,12 +55,85 @@ class PlaybackService : MediaSessionService() {
     }
     private val listeningTick = object : Runnable {
         override fun run() {
-            mediaSession?.player?.let { sampleListening(it) }
+            exoPlayer?.let { sampleListening(it) }
             handler.postDelayed(this, 1_000)
         }
     }
     private val snapshotTick = object : Runnable {
         override fun run() { persistPlayback(); handler.postDelayed(this, 5_000) }
+    }
+
+    /**
+     * Wraps ExoPlayer for MediaSession so Bluetooth/wired headsets, notifications and lockscreen
+     * controls follow the exact same rules as the app UI:
+     * - In shuffle mode, BOTH next and previous pick a random different track.
+     * - Skipping via headset never gets stuck rewinding to 0:00 or pausing playback.
+     * - Together guests forward headset skip actions to the shared room.
+     */
+    private inner class ResonanceSessionPlayer(private val delegate: ExoPlayer) : ForwardingPlayer(delegate) {
+        private fun isTogetherGuest(): Boolean =
+            com.resonance.player.together.AndroidTogetherRuntime.get(this@PlaybackService).service.state.value.isGuest
+
+        private fun canSkipTracks(): Boolean = delegate.mediaItemCount > 1 || isTogetherGuest()
+
+        override fun getAvailableCommands(): Player.Commands {
+            val base = super.getAvailableCommands()
+            if (!canSkipTracks()) return base
+            return base.buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean {
+            if (command == Player.COMMAND_SEEK_TO_NEXT ||
+                command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+            ) {
+                if (canSkipTracks()) return true
+            }
+            return super.isCommandAvailable(command)
+        }
+
+        override fun hasNextMediaItem(): Boolean = canSkipTracks() || super.hasNextMediaItem()
+        override fun hasPreviousMediaItem(): Boolean = canSkipTracks() || super.hasPreviousMediaItem()
+
+        override fun seekToNext() = skipBy(1)
+        override fun seekToNextMediaItem() = skipBy(1)
+        override fun seekToPrevious() = skipBy(-1)
+        override fun seekToPreviousMediaItem() = skipBy(-1)
+
+        private fun skipBy(direction: Int) {
+            val togetherService = com.resonance.player.together.AndroidTogetherRuntime.get(this@PlaybackService).service
+            val room = togetherService.state.value
+            if (room.isGuest) {
+                if (direction > 0) togetherService.requestControl(com.resonance.player.platform.TogetherControl.Next)
+                else if (room.equalControls) togetherService.requestControl(com.resonance.player.platform.TogetherControl.Previous)
+                return
+            }
+            val count = delegate.mediaItemCount
+            if (count <= 0) return
+            sleepTimerStoppedAtEnd = false
+            if (count == 1) {
+                delegate.seekTo(0, 0L)
+                if (delegate.playbackState == Player.STATE_IDLE || delegate.playbackState == Player.STATE_ENDED) delegate.prepare()
+                delegate.playWhenReady = true
+                return
+            }
+            val target = resolveSkipTrackIndex(
+                size = count,
+                currentIndex = delegate.currentMediaItemIndex,
+                direction = direction,
+                shuffleEnabled = delegate.shuffleModeEnabled,
+            )
+            if (target !in 0 until count) return
+            delegate.seekTo(target, 0L)
+            if (delegate.playbackState == Player.STATE_IDLE || delegate.playbackState == Player.STATE_ENDED) delegate.prepare()
+            delegate.playWhenReady = true
+        }
     }
 
     override fun onCreate() {
@@ -68,6 +148,13 @@ class PlaybackService : MediaSessionService() {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
+            val prefs = getSharedPreferences("resonance_ui_state", MODE_PRIVATE)
+            shuffleModeEnabled = prefs.getBoolean("playback.shuffleEnabled", false)
+            repeatMode = when (prefs.getString("playback.repeatMode", null)) {
+                "All" -> Player.REPEAT_MODE_ALL
+                "One" -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
             addListener(object : Player.Listener {
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (playWhenReady) {
@@ -123,14 +210,71 @@ class PlaybackService : MediaSessionService() {
                 }
             })
         }
+        exoPlayer = player
+        val sessionPlayer = ResonanceSessionPlayer(player)
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(this, 0, launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        mediaSession = MediaSession.Builder(this, player).setSessionActivity(pendingIntent)
+        mediaSession = MediaSession.Builder(this, sessionPlayer).setSessionActivity(pendingIntent)
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                     MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                         .setAvailableSessionCommands(AudioSessionCommands.available()).build()
+
+                override fun onPlaybackResumption(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    isForPlayback: Boolean,
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    audioScope.launch(Dispatchers.IO) {
+                        try {
+                            val prefs = getSharedPreferences("resonance_ui_state", MODE_PRIVATE)
+                            val snapshot = PlaybackSnapshotCodec.decode(prefs.getString("playback.snapshot", null))
+                            if (snapshot == null) {
+                                future.setException(UnsupportedOperationException("No saved playback snapshot"))
+                                return@launch
+                            }
+                            val access = com.resonance.player.features.AndroidMusicAccess(this@PlaybackService)
+                            val byId = access.tracks().associateBy { it.id }
+                            val candidates = snapshot.queueIds.mapNotNull { id -> byId[id] }
+                                .ifEmpty { listOfNotNull(byId[snapshot.trackId]) }
+                            val queue = mutableListOf<com.resonance.player.model.Track>()
+                            for (candidate in candidates) {
+                                if (!candidate.sourceUri.isNullOrBlank() && access.audioAvailable(candidate)) {
+                                    queue += candidate
+                                }
+                            }
+                            if (queue.isEmpty()) {
+                                future.setException(UnsupportedOperationException("No available tracks to resume"))
+                                return@launch
+                            }
+                            val startIndex = queue.indexOfFirst { it.id == snapshot.trackId }.coerceAtLeast(0)
+                            val startTrack = queue[startIndex]
+                            val durationSec = durationTextToSeconds(startTrack.durationText)
+                            val startPositionMs = if (durationSec > 0 && snapshot.progress > 0f) {
+                                (durationSec * 1000L * snapshot.progress.coerceIn(0f, 0.99f)).toLong()
+                            } else 0L
+                            val items = queue.map { track ->
+                                val metadata = MediaMetadata.Builder()
+                                    .setTitle(track.title)
+                                    .setArtist(track.artist)
+                                    .setAlbumTitle(track.album)
+                                    .apply { track.artworkPath?.let { setArtworkUri(Uri.parse(it)) } }
+                                    .build()
+                                MediaItem.Builder()
+                                    .setMediaId(track.id)
+                                    .setUri(requireNotNull(track.sourceUri))
+                                    .setMediaMetadata(metadata)
+                                    .build()
+                            }
+                            future.set(MediaSession.MediaItemsWithStartPosition(items, startIndex, startPositionMs))
+                        } catch (error: Exception) {
+                            future.setException(error)
+                        }
+                    }
+                    return future
+                }
 
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
                     customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
@@ -168,7 +312,7 @@ class PlaybackService : MediaSessionService() {
     /** Also follows track changes when no Activity/controller is connected. */
     private fun updateTrackAudio(item: MediaItem) {
         trackAudioJob?.cancel()
-        val player = mediaSession?.player as? ExoPlayer ?: return
+        val player = exoPlayer ?: return
         val prefs = getSharedPreferences("resonance_ui_state", MODE_PRIVATE)
         val id = item.mediaId
         baseMasterVolume = prefs.getFloat("vol.global", 1f)
@@ -194,7 +338,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun persistPlayback() {
-        val player = mediaSession?.player ?: return
+        val player = exoPlayer ?: return
         val id = player.currentMediaItem?.mediaId ?: return
         if (id.startsWith("together:")) return
         val prefs = getSharedPreferences("resonance_ui_state", MODE_PRIVATE)
@@ -217,19 +361,21 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
     override fun onDestroy() {
-        com.resonance.player.together.AndroidTogetherRuntime.get(this).unbind(mediaSession?.player)
+        com.resonance.player.together.AndroidTogetherRuntime.get(this).unbind(exoPlayer)
         sleep.close()
         persistPlayback()
         handler.removeCallbacks(snapshotTick)
         handler.removeCallbacks(listeningTick)
-        mediaSession?.player?.let { sampleListening(it) }
+        exoPlayer?.let { sampleListening(it) }
         stats.flushSoon()
         overlay?.close()
         activeService = null
         activeMusicId = null
         audioScope.cancel()
-        mediaSession?.run { player.release(); release() }
+        mediaSession?.release()
         mediaSession = null
+        exoPlayer?.release()
+        exoPlayer = null
         super.onDestroy()
     }
     companion object {
@@ -258,7 +404,7 @@ class PlaybackService : MediaSessionService() {
         fun stopTrack(id: String) {
             val service = activeService ?: return
             service.handler.post {
-                val player = service.mediaSession?.player ?: return@post
+                val player = service.exoPlayer ?: return@post
                 if (player.currentMediaItem?.mediaId == id) { player.pause(); player.clearMediaItems() }
             }
         }

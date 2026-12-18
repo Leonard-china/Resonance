@@ -80,10 +80,10 @@ class PlaybackSession(
         if (!allowLocalPlayback()) return
         val playable = tracks.filter { it.sourceUri != null }
         val pick = playable.takeIf { it.isNotEmpty() }?.random() ?: return
-        if (!state.player.shuffleEnabled) {
-            state.player = state.player.copy(shuffleEnabled = true)
-            services.setPlaybackMode(true, state.player.repeatMode)
-            modeWriter.save(true, state.player.repeatMode)
+        if (!state.player.shuffleEnabled || state.player.repeatMode == RepeatMode.One) {
+            state.player = state.player.copy(shuffleEnabled = true, repeatMode = RepeatMode.All)
+            services.setPlaybackMode(true, RepeatMode.All)
+            modeWriter.save(true, RepeatMode.All)
         }
         startTrack(pick, playable, true)
     }
@@ -108,14 +108,16 @@ class PlaybackSession(
             state.player = player.copy(isPlaying = false, progress = 1f)
             return
         }
-        val target = if (player.shuffleEnabled && queue.size > 1) queue.filterNot { it.id == current.id }.random(Random.Default)
-            else queue[(index + direction).mod(queue.size)]
-        startTrack(target, queue)
+        val targetIndex = resolveSkipTrackIndex(queue.size, index, direction, player.shuffleEnabled, Random.Default)
+        if (targetIndex !in queue.indices) return
+        startTrack(queue[targetIndex], queue)
     }
     fun playNext(track: Track) {
         if (track.sourceUri == null) return
         if (state.player.currentTrack?.id == track.id) { message("「${track.title}」正在播放中", true); return }
-        state.customQueue = buildPlayNextQueue(state.queue, state.player.currentTrack, track)
+        val updated = buildPlayNextQueue(state.queue, state.player.currentTrack, track)
+        state.customQueue = updated
+        services.syncQueue(updated, state.player.currentTrack?.id)
         message("已将「${track.title}」设为下一首播放", true)
     }
     fun removeFromQueue(track: Track) {
@@ -135,12 +137,16 @@ class PlaybackSession(
                 // The new request owns the reduced queue; an old captured queue cannot restore the removed song.
                 startTrack(next, remaining)
             }
+        } else {
+            services.syncQueue(remaining, state.player.currentTrack?.id)
         }
     }
     fun clearQueue() {
         val current = state.player.currentTrack
-        state.customQueue = current?.let(::listOf) ?: emptyList()
+        val updated = current?.let(::listOf) ?: emptyList()
+        state.customQueue = updated
         if (current == null) { close(); services.setPlaying(false); playback.clearCurrentTrack() }
+        else services.syncQueue(updated, current.id)
     }
     fun moveTrackInQueue(from: Int, to: Int) {
         val together = services.listenTogether
@@ -152,6 +158,8 @@ class PlaybackSession(
             if (destination >= 0) together.moveSharedTrack(id, destination)
             return
         }
-        state.customQueue = buildReorderedQueue(state.queue, from, to)
+        val updated = buildReorderedQueue(state.queue, from, to)
+        state.customQueue = updated
+        services.syncQueue(updated, state.player.currentTrack?.id)
     }
 }

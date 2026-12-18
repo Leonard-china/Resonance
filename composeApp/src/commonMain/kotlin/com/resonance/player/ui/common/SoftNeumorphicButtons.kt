@@ -74,8 +74,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.resonance.player.design.ResonanceColors
 import com.resonance.player.design.LocalReducedMotion
+import com.resonance.player.design.LiquidMotion
 import com.resonance.player.design.ResonanceMotionTokens
+import com.resonance.player.design.liquidButtonPull
 import com.resonance.player.design.motionDuration
+import com.resonance.player.design.resonancePressable
 import com.resonance.player.design.galleryShadow
 import com.resonance.player.design.rememberPlaybackVisualPhase
 import kotlin.math.abs
@@ -136,23 +139,17 @@ fun Modifier.softConvexDisc(
 @Composable
 fun SoftHeroPlayButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 58.dp, isLoading: Boolean = false) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val reduced = LocalReducedMotion.current || LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduced) 0.90f else 1f,
-        animationSpec = if (reduced) tween(0) else ResonanceMotionTokens.AppleBouncySpring,
-        label = "playPress"
-    )
     val outline = ResonanceColors.Primary
     val face = ResonanceColors.TextPrimary
     val glyph = ResonanceColors.Canvas
     Box(modifier.size(size.coerceAtLeast(48.dp)).semantics { contentDescription = if (isLoading) "加载中" else if (isPlaying) "暂停" else "播放" }
         .clickable(interactionSource = interaction, indication = ripple(), role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size).galleryShadow(CircleShape, depth = 3.dp).graphicsLayer {
-            scaleX = scale; scaleY = scale
-        }.clip(CircleShape).background(face)
+        Box(Modifier.size(size).liquidButtonPull(maxPull = 8.dp).resonancePressable(interaction, pressedScale = 0.88f)
+            .galleryShadow(CircleShape, depth = 3.dp)
+            .clip(CircleShape).background(face)
             .border(if (focused) 3.dp else 0.dp, if (focused) outline else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center) {
             if (isLoading) {
@@ -197,11 +194,7 @@ fun SoftUtilityButton(icon: ImageVector, contentDescription: String, onClick: ()
     activeColor: Color = ResonanceColors.Primary, activeGlowColor: Color = ResonanceColors.Primary,
     customTint: Color? = null) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val reduced = LocalReducedMotion.current || LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    val scale by animateFloatAsState(if (pressed && !reduced) 0.98f else 1f,
-        tween(motionDuration(ResonanceMotionTokens.PressDuration), easing = ResonanceMotionTokens.ExitEasing), label = "utilityPress")
     val foreground = customTint ?: if (isActive) activeColor else ResonanceColors.Muted
     val focusColor = ResonanceColors.Primary
     Box(modifier.size(size.coerceAtLeast(48.dp)).semantics {
@@ -209,7 +202,7 @@ fun SoftUtilityButton(icon: ImageVector, contentDescription: String, onClick: ()
         if (isActive) stateDescription = "已开启"
     }.clickable(interactionSource = interaction, indication = ripple(), role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size).graphicsLayer { scaleX = scale; scaleY = scale }
+        Box(Modifier.size(size).liquidButtonPull(maxPull = 6.dp).resonancePressable(interaction, pressedScale = 0.88f)
             .clip(CircleShape).background(if (isActive) activeColor.copy(alpha = 0.12f) else Color.Transparent)
             .border(if (focused) 2.dp else 0.dp, if (focused) focusColor else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center) {
@@ -251,9 +244,10 @@ private fun RefinedSlider(value: Float, onValueChange: (Float) -> Unit, label: S
         modifier = modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = label },
         thumb = {
             // Slider measures the thumb to establish its semantic/input bounds.
+            val reduced = LocalReducedMotion.current
             val thumbSize by animateDpAsState(
                 if (focused || pressed || dragging) 15.dp else 12.dp,
-                tween(motionDuration(ResonanceMotionTokens.PressDuration)),
+                if (reduced) tween(0) else spring(dampingRatio = 0.72f, stiffness = 440f),
                 label = "refinedSliderThumb",
             )
             Box(Modifier.size(20.dp, 48.dp), contentAlignment = Alignment.Center) {

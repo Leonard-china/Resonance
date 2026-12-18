@@ -56,12 +56,15 @@ interface PlaybackServices {
     val playbackPositionMs: Long? get() = null
     val playbackProgress: Flow<Float>
     val isPlayingChanges: Flow<Boolean>
+    val isNativePlaying: Boolean get() = false
     val isBufferingChanges: Flow<Boolean> get() = kotlinx.coroutines.flow.emptyFlow()
     val activeTrackChanges: Flow<String>
 
     suspend fun loadPlaybackMode(): com.resonance.player.model.PlaybackModePreference = com.resonance.player.model.PlaybackModePreference()
     suspend fun savePlaybackMode(shuffle: Boolean, repeatMode: RepeatMode) {}
     fun play(track: Track, queue: List<Track>, shuffle: Boolean, repeatMode: RepeatMode)
+    /** Reconciles the native playback queue without interrupting the currently playing item. */
+    fun syncQueue(queue: List<Track>, currentTrackId: String?) {}
     fun setPlaying(isPlaying: Boolean)
     /** Apply to the native session only; persist the captured pair separately through the ordered writer. */
     fun setPlaybackMode(shuffle: Boolean, repeatMode: RepeatMode)

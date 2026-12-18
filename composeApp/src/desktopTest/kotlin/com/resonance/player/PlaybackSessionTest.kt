@@ -18,6 +18,7 @@ class PlaybackSessionTest {
     private fun track(id: String) = Track(id, id, "", "", "0:10", 0, sourceUri = "synthetic-$id")
     private class Fixture(scope: CoroutineScope, tracks: List<Track>) {
         val played = mutableListOf<Pair<String, List<String>>>()
+        val syncedQueues = mutableListOf<Pair<List<String>, String?>>()
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         val services = Proxy.newProxyInstance(PlatformServices::class.java.classLoader, arrayOf(PlatformServices::class.java)) { _, method, args ->
             val arguments = args.orEmpty()
@@ -36,6 +37,11 @@ class PlaybackSessionTest {
                 "play" -> {
                     @Suppress("UNCHECKED_CAST") val queue = arguments[1] as List<Track>
                     played += (arguments[0] as Track).id to queue.map(Track::id)
+                    Unit
+                }
+                "syncQueue" -> {
+                    @Suppress("UNCHECKED_CAST") val queue = arguments[0] as List<Track>
+                    syncedQueues += queue.map(Track::id) to (arguments[1] as String?)
                     Unit
                 }
                 else -> Unit
@@ -102,6 +108,41 @@ class PlaybackSessionTest {
             fixture.session.playNext(b)
             fixture.session.playNext(c)
             assertEquals(listOf("a", "c", "b"), fixture.state.customQueue!!.map(Track::id))
+            assertEquals(listOf("a", "c", "b") to "a", fixture.syncedQueues.last())
         } finally { fixture.close() }
+    }
+    @Test fun unifiedPlaybackModeCyclesListLoopShuffleAndRepeatOne() {
+        val m1 = nextPlaybackMode(shuffleEnabled = false, repeatMode = RepeatMode.Off)
+        assertEquals(PlaybackModePreference(shuffleEnabled = true, repeatMode = RepeatMode.All), m1)
+        assertEquals(PlaybackPlayMode.Shuffle, currentPlaybackPlayMode(m1.shuffleEnabled, m1.repeatMode))
+
+        val m2 = nextPlaybackMode(m1.shuffleEnabled, m1.repeatMode)
+        assertEquals(PlaybackModePreference(shuffleEnabled = false, repeatMode = RepeatMode.One), m2)
+        assertEquals(PlaybackPlayMode.RepeatOne, currentPlaybackPlayMode(m2.shuffleEnabled, m2.repeatMode))
+
+        val m3 = nextPlaybackMode(m2.shuffleEnabled, m2.repeatMode)
+        assertEquals(PlaybackModePreference(shuffleEnabled = false, repeatMode = RepeatMode.All), m3)
+        assertEquals(PlaybackPlayMode.ListLoop, currentPlaybackPlayMode(m3.shuffleEnabled, m3.repeatMode))
+    }
+    @Test fun shuffleModeBothNextAndPreviousPickRandomDifferentTrack() {
+        val randomNext = kotlin.random.Random(42)
+        val randomPrev = kotlin.random.Random(99)
+        val nextPicks = mutableSetOf<Int>()
+        val prevPicks = mutableSetOf<Int>()
+        repeat(40) {
+            val next = resolveSkipTrackIndex(size = 8, currentIndex = 3, direction = 1, shuffleEnabled = true, random = randomNext)
+            val prev = resolveSkipTrackIndex(size = 8, currentIndex = 3, direction = -1, shuffleEnabled = true, random = randomPrev)
+            assertNotEquals(3, next)
+            assertNotEquals(3, prev)
+            assertTrue(next in 0..7)
+            assertTrue(prev in 0..7)
+            nextPicks += next
+            prevPicks += prev
+        }
+        assertTrue(nextPicks.size > 3, "Next in shuffle mode should vary randomly")
+        assertTrue(prevPicks.size > 3, "Previous in shuffle mode should also vary randomly")
+        // Non-shuffle wraps cleanly in both directions.
+        assertEquals(7, resolveSkipTrackIndex(size = 8, currentIndex = 0, direction = -1, shuffleEnabled = false))
+        assertEquals(0, resolveSkipTrackIndex(size = 8, currentIndex = 7, direction = 1, shuffleEnabled = false))
     }
 }

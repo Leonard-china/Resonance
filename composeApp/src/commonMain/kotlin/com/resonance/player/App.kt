@@ -605,11 +605,11 @@ fun App(
         fun requestAiLyrics() {
             features.generateTextLyrics()
         }
-        ApplicationEffect(scope, services, playbackQueue, selectedPlaylistId) {
+        ApplicationEffect(scope, services, playbackQueue, fullLibraryQueue, selectedPlaylistId) {
             services.activeTrackChanges.collect { trackId ->
                 if (!playback.acceptNativeTrack(trackId)) return@collect
-                playbackQueue.firstOrNull { it.id == trackId }?.let { track ->
-                    if (!track.isTogetherTrack()) playback.activate(track, activePlaylistId, resetGain = false)
+                (playbackQueue.firstOrNull { it.id == trackId } ?: fullLibraryQueue.firstOrNull { it.id == trackId })?.let { track ->
+                    if (!track.isTogetherTrack()) playback.followNativeTrack(track, activePlaylistId, services.isNativePlaying)
                 }
             }
         }
@@ -622,6 +622,7 @@ fun App(
                 val base = if (player.currentTrack == null && customQueue == null) emptyList() else playbackQueue
                 val updated = com.resonance.player.model.appendAssistantQueue(base, tracks)
                 customQueue = updated
+                services.syncQueue(updated, player.currentTrack?.id)
                 features.message = if (updated.size > base.size) "已加入 ${updated.size - base.size} 首歌曲" else "歌曲已在播放队列中"
             }
         }
@@ -660,6 +661,42 @@ fun App(
                 }
                 "next" -> moveInQueue(direction = 1)
                 "previous" -> moveInQueue(direction = -1)
+                "play_mode" -> {
+                    if (allowLocalPlayback()) {
+                        val pref = when (action.target.lowercase()) {
+                            "shuffle", "random" -> com.resonance.player.model.PlaybackModePreference(true, RepeatMode.All)
+                            "repeat_one", "one", "single" -> com.resonance.player.model.PlaybackModePreference(false, RepeatMode.One)
+                            else -> com.resonance.player.model.PlaybackModePreference(false, RepeatMode.All)
+                        }
+                        services.setPlaybackMode(pref.shuffleEnabled, pref.repeatMode)
+                        player = player.copy(shuffleEnabled = pref.shuffleEnabled, repeatMode = pref.repeatMode)
+                        playbackModeWriter.save(pref.shuffleEnabled, pref.repeatMode)
+                    }
+                }
+                "queue_next", "queue_end" -> {
+                    features.onReload()
+                    val ids = action.target.split(',').filter(String::isNotBlank)
+                    val targets = ids.mapNotNull { id -> features.library.firstOrNull { it.id == id } }.filter { it.sourceUri != null }
+                    require(targets.isNotEmpty()) { "队列中未找到可播放歌曲" }
+                    if (action.kind == "queue_next") {
+                        targets.asReversed().forEach(::playNext)
+                    } else {
+                        features.onAppendQueue(targets)
+                    }
+                }
+                "sleep_timer" -> {
+                    val option = com.resonance.player.model.SleepTimerOption.entries.firstOrNull { it.name.equals(action.target, ignoreCase = true) }
+                        ?: error("不支持的睡眠定时选项")
+                    services.setSleepTimer(option)
+                }
+                "audio_effect" -> {
+                    val preset = com.resonance.player.model.AudioEffectPreset.entries.firstOrNull {
+                        it.name.equals(action.target, ignoreCase = true) || it.displayName == action.target
+                    } ?: error("不支持的音效预设")
+                    playback.setAudioEffectPreset(preset)
+                    player = player.copy(audioEffectPreset = preset)
+                    persistence.submitLatest("audio.effect_preset") { services.saveAudioEffectPreset(preset) }
+                }
                 "seek" -> {
                     val seconds = action.target.toFloatOrNull() ?: error("播放位置无效")
                     val duration = player.currentTrack?.let { com.resonance.player.model.durationTextToSeconds(it.durationText) } ?: 0
@@ -831,6 +868,13 @@ fun App(
                             services.setPlaybackMode(player.shuffleEnabled, nextRepeat)
                             player = player.copy(repeatMode = nextRepeat)
                             playbackModeWriter.save(player.shuffleEnabled, nextRepeat)
+                        },
+                        onCyclePlaybackMode = mode@{
+                            if (!allowLocalPlayback()) return@mode
+                            val next = com.resonance.player.model.nextPlaybackMode(player.shuffleEnabled, player.repeatMode)
+                            services.setPlaybackMode(next.shuffleEnabled, next.repeatMode)
+                            player = player.copy(shuffleEnabled = next.shuffleEnabled, repeatMode = next.repeatMode)
+                            playbackModeWriter.save(next.shuffleEnabled, next.repeatMode)
                         },
                         onSeek = seek@{ progress ->
                             val together = services.listenTogether

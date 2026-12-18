@@ -374,13 +374,13 @@ class JvmMusicAssistant(
         try {
             cachedSettings = MusicFeatureCodec.settings(store.read().optJSONObject("settings"), decrypt)
             val result = step(title, block = block)
-            mutableState.value = mutableState.value.copy(task = MusicTaskStatus(message = "处理完成"))
+            mutableState.value = mutableState.value.copy(task = MusicTaskStatus(message = "处理完成"), streamingReply = "")
             result
         } catch (cancelled: CancellationException) {
-            mutableState.value = mutableState.value.copy(task = MusicTaskStatus(message = "已取消；已入库的歌曲保留"))
+            mutableState.value = mutableState.value.copy(task = MusicTaskStatus(message = "已取消；已入库的歌曲保留"), streamingReply = "")
             throw cancelled
         } catch (error: Exception) {
-            mutableState.value = mutableState.value.copy(task = MusicTaskStatus(message = error.message ?: "任务失败"))
+            mutableState.value = mutableState.value.copy(task = MusicTaskStatus(message = error.message ?: "任务失败"), streamingReply = "")
             throw error
         } finally { job.set(null); mutex.unlock() }
     }
@@ -388,10 +388,34 @@ class JvmMusicAssistant(
     override suspend fun createBilibiliQrSession(): BiliQrSession? = biliLogin.createQrSession()
     override suspend fun pollBilibiliQrStatus(qrcodeKey: String): BiliQrPollResult = biliLogin.pollQrStatus(qrcodeKey)
 
-    private suspend fun ask(messages: JSONArray, vision: Boolean = false, tools: JSONArray? = null, maxTokens: Int = 8192, purpose: String = "chat", overrideConnection: AiConnection? = null): JSONObject = requestMutex.withLock {
-        val config = cachedSettings ?: settings()
+    private fun resolveConnection(config: MusicFeatureSettings, vision: Boolean, overrideConnection: AiConnection?): AiConnection {
+        if (overrideConnection != null) {
+            return overrideConnection.copy(
+                baseUrl = overrideConnection.baseUrl.trim(),
+                model = overrideConnection.model.trim(),
+                apiKey = sanitizeApiKey(overrideConnection.apiKey),
+            )
+        }
         val provider = if (vision) config.visionProvider else config.assistantProvider
-        val connection = overrideConnection ?: config.connections.firstOrNull { it.provider == provider && it.configured } ?: error("请先配置${if (vision) "图片识别" else "音乐助手"}模型与 API Key")
+        val primary = config.connections.firstOrNull { it.provider == provider && it.configured }
+        val resolved = primary ?: if (!vision) config.connections.firstOrNull { it.configured } else null
+        return resolved ?: error(
+            if (vision) "请先在「设置 → 音乐来源与助手」中配置支持图片识别的模型与 API Key"
+            else "请先在「设置 → 音乐来源与助手」中填写 API Key 并点击「保存并启用」",
+        )
+    }
+
+    private suspend fun ask(
+        messages: JSONArray,
+        vision: Boolean = false,
+        tools: JSONArray? = null,
+        maxTokens: Int = 8192,
+        purpose: String = "chat",
+        overrideConnection: AiConnection? = null,
+        onDelta: ((String) -> Unit)? = null,
+    ): JSONObject = requestMutex.withLock {
+        val config = cachedSettings ?: settings()
+        val connection = resolveConnection(config, vision, overrideConnection)
         require(connection.configured) { "请填写 HTTPS 接口、模型名称和 API Key" }
         require(!vision || connection.vision) { "所选图片模型未启用视觉能力" }
         val usageKey = "usage.${YearMonth.now()}"
@@ -403,8 +427,10 @@ class JvmMusicAssistant(
                 .put("maxMessageChars", maxOf(group.optLong("maxMessageChars"), messages.toString().length.toLong()))
             groups.put(purpose, group); u.put("byOperation", groups); root.put(usageKey, u)
         }
-        val reply = try { client.complete(connection, messages, tools, maxTokens) }
-        catch (error: Exception) {
+        val reply = try {
+            if (onDelta != null) client.streamComplete(connection, messages, tools, maxTokens, onDelta)
+            else client.complete(connection, messages, tools, maxTokens)
+        } catch (error: Exception) {
             runCatching { store.update { root ->
                 val group = root.getJSONObject(usageKey).getJSONObject("byOperation").getJSONObject(purpose)
                 group.put("failuresWithoutUsage", group.optLong("failuresWithoutUsage") + 1)
@@ -425,7 +451,7 @@ class JvmMusicAssistant(
     }
     override suspend fun completeText(messages: List<AssistantMessage>, maxTokens: Int): String = withContext(Dispatchers.IO) {
         cachedSettings = MusicFeatureCodec.settings(store.read().optJSONObject("settings"), decrypt)
-        ask(JSONArray(messages.map { JSONObject().put("role", it.role).put("content", it.content) }), maxTokens = maxTokens, purpose = "text").optString("content")
+        ask(JSONArray(messages.map { JSONObject().put("role", it.role).put("content", it.content) }), maxTokens = maxTokens, purpose = "text").optText("content")
     }
     suspend fun findSourceLyrics(track: Track): LyricsFetchResult = withContext(Dispatchers.IO) {
         builtinStartup?.await()
@@ -438,8 +464,14 @@ class JvmMusicAssistant(
         if (lines.length() != lyrics.lines.size) null else runCatching { lyrics.withTranslation((0 until lines.length()).map(lines::getString), target) }.getOrNull()
     }
     override suspend fun testConnection(connection: AiConnection): String = withContext(Dispatchers.IO) {
-        val reply = ask(JSONArray().put(JSONObject().put("role", "user").put("content", "只回复：连接成功")), maxTokens = 32, purpose = "connection_test", overrideConnection = connection)
-        "${connection.provider.label}：${reply.optString("content")}"
+        val cleaned = connection.copy(
+            baseUrl = connection.baseUrl.trim(),
+            model = connection.model.trim(),
+            apiKey = sanitizeApiKey(connection.apiKey),
+        )
+        val reply = ask(JSONArray().put(JSONObject().put("role", "user").put("content", "只回复：连接成功")), maxTokens = 64, purpose = "connection_test", overrideConnection = cleaned)
+        val text = reply.optText("content").ifBlank { "连接成功" }
+        "${cleaned.provider.label}：$text"
     }
     override suspend fun restoreBuiltinSources(): List<MusicSourceInfo> = task("恢复内置歌源") {
         sources.installBuiltinSources().also { restoreState() }
@@ -543,8 +575,20 @@ class JvmMusicAssistant(
         "已将 " + tracks.size + " 首加入歌单，更新推荐时保留"
     }
     override suspend fun updateUiContext(player: PlayerState, destination: LibraryDestination) {
-        uiContext = JSONObject().put("page", destination.name).put("trackId", player.currentTrack?.id)
-            .put("title", player.currentTrack?.title).put("isPlaying", player.isPlaying).put("positionMs", player.positionMs)
+        val track = player.currentTrack
+        val playMode = currentPlaybackPlayMode(player.shuffleEnabled, player.repeatMode)
+        uiContext = JSONObject()
+            .put("page", destination.name)
+            .put("trackId", track?.id)
+            .put("title", track?.title)
+            .put("artist", track?.artist)
+            .put("album", track?.album)
+            .put("favorite", track?.isFavorite == true)
+            .put("isPlaying", player.isPlaying)
+            .put("positionMs", player.positionMs)
+            .put("playMode", playMode.label)
+            .put("audioEffect", player.audioEffectPreset.displayName)
+            .put("sleepTimer", player.sleepTimerOption.name)
     }
     override fun feedbackFor(track: Track): RecommendationFeedback? =
         state.value.recommendationFeedback[RecommendationPolicy.identity(track.title, track.artist)]
@@ -957,11 +1001,14 @@ class JvmMusicAssistant(
     }
 
     override suspend fun chat(message: String, images: List<AiImage>) = task("音乐助手") {
-        mutableState.value = mutableState.value.copy(pendingAudioDeletion = null)
+        mutableState.value = mutableState.value.copy(pendingAudioDeletion = null, streamingReply = "")
         require(message.isNotBlank() || images.isNotEmpty()) { "请输入消息或选择歌单截图" }
-        val activeProvider = (cachedSettings ?: settings()).assistantProvider
-        val activeConnection = (cachedSettings ?: settings()).connections.firstOrNull { it.provider == activeProvider && it.configured } ?: AiConnection(activeProvider)
-        val activeModelTag = if (images.isNotEmpty() && (cachedSettings ?: settings()).screenshotRecognition == ScreenshotRecognition.LocalOcr) "本地 OCR · PP-OCRv5"
+        val config = cachedSettings ?: settings()
+        val activeConnection = config.connections.firstOrNull { it.provider == config.assistantProvider && it.configured }
+            ?: config.connections.firstOrNull { it.configured }
+            ?: AiConnection(config.assistantProvider)
+        val activeProvider = activeConnection.provider
+        val activeModelTag = if (images.isNotEmpty() && config.screenshotRecognition == ScreenshotRecognition.LocalOcr) "本地 OCR · PP-OCRv5"
             else "${activeProvider.label} (${MusicAiClient.effectiveConnection(activeConnection).model.ifBlank { activeProvider.defaultModel }})"
 
         this@JvmMusicAssistant.message("user", message.ifBlank { "从截图导入歌单" } + if (images.isNotEmpty()) "（${images.size} 张图片）" else "")
@@ -981,8 +1028,9 @@ class JvmMusicAssistant(
                 importScreenshots(message, images)
             } else {
                 sourceSearchResults.clear()
-                val messages = JSONArray().put(JSONObject().put("role", "system").put("content", SYSTEM))
-                    .put(JSONObject().put("role", "system").put("content", libraryContext()))
+                val messages = JSONArray().put(
+                    JSONObject().put("role", "system").put("content", SYSTEM + "\n\n" + libraryContext()),
+                )
                 val history = state.value.messages.takeLast(16)
                 var remaining = 8000
                 val recent = history.dropLast(1).asReversed().mapNotNull { item ->
@@ -994,25 +1042,44 @@ class JvmMusicAssistant(
                 try {
                     while (true) {
                         currentCoroutineContext().ensureActive()
-                        val answer = ask(conversation.messages(), tools = tools())
+                        val liveBuffer = StringBuilder()
+                        mutableState.value = mutableState.value.copy(streamingReply = "")
+                        val answer = ask(conversation.messages(), tools = tools()) { delta ->
+                            liveBuffer.append(delta)
+                            mutableState.value = mutableState.value.copy(streamingReply = liveBuffer.toString())
+                        }
                         val calls = answer.optJSONArray("tool_calls")
                         if (calls == null || calls.length() == 0) {
-                            this@JvmMusicAssistant.message("assistant", answer.optString("content").ifBlank { "已完成音乐管理操作" }, model = activeModelTag)
+                            val finalText = answer.optText("content").ifBlank { liveBuffer.toString() }.ifBlank { "已完成音乐管理操作" }
+                            mutableState.value = mutableState.value.copy(streamingReply = "")
+                            this@JvmMusicAssistant.message("assistant", finalText, model = activeModelTag)
                             break
                         }
+                        mutableState.value = mutableState.value.copy(streamingReply = "")
                         require(calls.length() <= 20) { "单轮操作过多，已停止" }
                         val results = (0 until calls.length()).map { i ->
                             val call = calls.getJSONObject(i); val function = call.getJSONObject("function")
-                            val name = function.getString("name"); val args = JSONObject(function.optString("arguments", "{}"))
+                            val name = function.getString("name")
+                            val rawArgs = function.optText("arguments").trim().ifBlank { "{}" }
+                            val args = runCatching { JSONObject(rawArgs) }.getOrElse { JSONObject() }
                             val result = conversation.execute(name, args) { execute(name, args, canDelete) }
-                            JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", result.text)
+                            JSONObject().put("role", "tool").put("tool_call_id", call.optText("id").ifBlank { "call_$i" }).put("content", result.text)
                         }
                         conversation.record(answer, results)
                     }
-                } finally { sourceSearchResults.clear() }
+                } finally {
+                    mutableState.value = mutableState.value.copy(streamingReply = "")
+                    sourceSearchResults.clear()
+                }
             }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { this@JvmMusicAssistant.message("assistant", "处理未完成：${error.message}", model = activeModelTag); throw error }
+        } catch (cancelled: CancellationException) {
+            mutableState.value = mutableState.value.copy(streamingReply = "")
+            throw cancelled
+        } catch (error: Exception) {
+            mutableState.value = mutableState.value.copy(streamingReply = "")
+            this@JvmMusicAssistant.message("assistant", "处理未完成：${error.message}", model = activeModelTag)
+            throw error
+        }
     }
     private suspend fun importScreenshots(instruction: String, images: List<AiImage>) {
         require(images.size <= 40 && images.sumOf { it.bytes.size.toLong() } <= 30_000_000) { "截图过多或过大，请分批选择" }
@@ -1322,7 +1389,7 @@ class JvmMusicAssistant(
     }
 
     private suspend fun execute(name: String, args: JSONObject, canDelete: Boolean): String {
-        status(ImportProgress("AI 正在管理音乐", name))
+        status(ImportProgress(toolDisplayName(name)))
         val tracks = library.tracks(); val byId = tracks.associateBy(Track::id)
         fun selected(): List<Track> {
             val ids = args.optJSONArray("ids") ?: JSONArray().put(args.optString("id"))
@@ -1342,7 +1409,38 @@ class JvmMusicAssistant(
                 queueAction("suggest_tutorial", chapter.id, "跟着学习 · " + chapter.title)
             }
             "play_tracks" -> queueAction("play", selected().joinToString(",") { it.id }, "播放所选歌曲")
+            "add_to_queue" -> {
+                val position = args.optText("position").lowercase()
+                val kind = if (position == "next") "queue_next" else "queue_end"
+                val label = if (kind == "queue_next") "设为下一首播放" else "加入播放队列末尾"
+                queueAction(kind, selected().joinToString(",") { it.id }, label)
+            }
             "set_playing" -> queueAction(if (args.getBoolean("playing")) "resume" else "pause", "", "更新播放状态")
+            "set_play_mode" -> {
+                val mode = args.optText("mode").lowercase()
+                val normalized = when (mode) {
+                    "shuffle", "random" -> "shuffle"
+                    "repeat_one", "one", "single" -> "repeat_one"
+                    else -> "list_loop"
+                }
+                val label = when (normalized) {
+                    "shuffle" -> "切换为随机播放"
+                    "repeat_one" -> "切换为单曲循环"
+                    else -> "切换为列表循环"
+                }
+                queueAction("play_mode", normalized, label)
+            }
+            "set_sleep_timer" -> {
+                val option = SleepTimerOption.entries.firstOrNull { it.name.equals(args.optText("option"), ignoreCase = true) }
+                    ?: error("睡眠定时仅支持 Off/Minutes15/Minutes30/Minutes45/Minutes60/EndOfTrack")
+                queueAction("sleep_timer", option.name, "设置睡眠定时：${option.label}")
+            }
+            "set_audio_effect" -> {
+                val preset = AudioEffectPreset.entries.firstOrNull {
+                    it.name.equals(args.optText("preset"), ignoreCase = true) || it.displayName == args.optText("preset")
+                } ?: error("音效预设无效")
+                queueAction("audio_effect", preset.name, "切换音效：${preset.displayName}")
+            }
             "seek_playback" -> {
                 val seconds = args.getDouble("seconds"); require(seconds.isFinite() && seconds in 0.0..86400.0) { "播放位置无效" }
                 queueAction("seek", seconds.toString(), "调整播放位置")
@@ -1368,7 +1466,17 @@ class JvmMusicAssistant(
                 val song = sourceSearchResults[args.getString("source_id") + ":" + args.getString("id")] ?: error("请先搜索并核对真实的歌源歌曲 ID")
                 publicTrack(importSourceInternal(song, args.optString("playlist_id").takeIf(String::isNotBlank))).toString()
             }
-            "search_library" -> JSONArray(tracks.filter { normalize(it.title + it.artist + it.album).contains(normalize(args.optString("query"))) }.drop(args.optInt("offset", 0).coerceAtLeast(0)).take(args.optInt("limit", 20).coerceIn(1, 30)).map(::publicTrack)).toString()
+            "search_library" -> {
+                val queryNorm = normalize(args.optText("query"))
+                val artistNorm = normalize(args.optText("artist"))
+                val favoriteOnly = args.optBoolean("favorite_only", false)
+                val matched = tracks.filter { t ->
+                    (!favoriteOnly || t.isFavorite) &&
+                        (artistNorm.isBlank() || normalize(t.artist).contains(artistNorm)) &&
+                        (queryNorm.isBlank() || normalize(t.title + t.artist + t.album).contains(queryNorm))
+                }
+                JSONArray(matched.drop(args.optInt("offset", 0).coerceAtLeast(0)).take(args.optInt("limit", 20).coerceIn(1, 30)).map(::publicTrack)).toString()
+            }
             "list_playlists" -> JSONArray(library.playlists().filter { args.optString("playlist_id").isBlank() || it.id == args.optString("playlist_id") }.drop(if (args.optString("playlist_id").isBlank()) args.optInt("offset", 0).coerceAtLeast(0) else 0).take(20).map { list ->
                 JSONObject().put("id", list.id).put("name", list.name).put("count", list.tracks.size).also { result ->
                     if (args.optString("playlist_id") == list.id) result.put("tracks", JSONArray(list.tracks.drop(args.optInt("offset", 0).coerceAtLeast(0)).take(30).map(::publicTrack)))
@@ -1437,6 +1545,40 @@ class JvmMusicAssistant(
         private val locks = ConcurrentHashMap<String, Mutex>()
         private val requestLocks = ConcurrentHashMap<String, Mutex>()
         private val activeJobs = ConcurrentHashMap<String, AtomicReference<Job?>>()
+        private fun JSONObject.optText(key: String): String = if (isNull(key)) "" else optString(key, "")
+        private fun toolDisplayName(name: String): String = when (name) {
+            "read_help" -> "正在查阅内置帮助"
+            "open_page" -> "正在跳转页面"
+            "start_tutorial" -> "正在准备操作引导"
+            "play_tracks" -> "正在准备播放歌曲"
+            "add_to_queue" -> "正在更新播放队列"
+            "set_playing" -> "正在更新播放状态"
+            "set_play_mode" -> "正在切换播放模式"
+            "set_sleep_timer" -> "正在设置睡眠定时"
+            "set_audio_effect" -> "正在切换音效"
+            "seek_playback" -> "正在调整播放进度"
+            "next_track" -> "正在切换下一首"
+            "previous_track" -> "正在切换上一首"
+            "track_sources" -> "正在查询音频来源"
+            "inspect_storage" -> "正在检查存储占用"
+            "search_sources" -> "正在搜索在线歌源"
+            "download_source" -> "正在下载歌曲"
+            "search_library" -> "正在搜索本地曲库"
+            "list_playlists" -> "正在读取歌单列表"
+            "create_playlist" -> "正在创建歌单"
+            "rename_playlist" -> "正在重命名歌单"
+            "delete_playlist" -> "正在删除歌单"
+            "add_to_playlist" -> "正在加入歌单"
+            "remove_from_playlist" -> "正在移出歌单"
+            "favorite_tracks" -> "正在更新收藏"
+            "match_album_cover" -> "正在匹配专辑封面"
+            "update_metadata" -> "正在更新歌曲信息"
+            "delete_tracks" -> "正在准备删除确认"
+            "find_and_download" -> "正在查找并下载原版音源"
+            "search_bilibili" -> "正在搜索 B 站候选"
+            "import_bilibili" -> "正在导入 B 站音频"
+            else -> "AI 正在处理音乐操作"
+        }
         private fun publicTrack(track: Track) = MusicFeatureCodec.track(track).apply { remove("source"); remove("artwork"); put("playLink", assistantTrackLink(track.id)) }
         fun allowsAudioDeletion(message: String): Boolean {
             if ('?' in message || '？' in message) return false
@@ -1460,7 +1602,11 @@ class JvmMusicAssistant(
                 .put(tool("open_page", "请求前台打开页面，page 为 Library/Playing/Sources/Storage/Recommendations/Tasks/Settings/Tutorial/Assistant", mapOf("page" to "string"), listOf("page")))
                 .put(tool("start_tutorial", "显示可点击的真实教程引导卡片，先从 read_help 获取章节ID", mapOf("chapter_id" to "string"), listOf("chapter_id")))
                 .put(tool("play_tracks", "请求前台播放真实曲目ID，按给定顺序建立队列", mapOf("ids" to "array"), listOf("ids")))
+                .put(tool("add_to_queue", "将真实曲目ID设为下一首播放(position=next)或追加到队列末尾(position=end)", mapOf("ids" to "array", "position" to "string"), listOf("ids")))
                 .put(tool("set_playing", "请求前台播放或暂停", mapOf("playing" to "boolean"), listOf("playing")))
+                .put(tool("set_play_mode", "切换播放模式，mode 为 list_loop(列表循环)/shuffle(随机播放)/repeat_one(单曲循环)", mapOf("mode" to "string"), listOf("mode")))
+                .put(tool("set_sleep_timer", "设置睡眠定时，option 为 Off/Minutes15/Minutes30/Minutes45/Minutes60/EndOfTrack", mapOf("option" to "string"), listOf("option")))
+                .put(tool("set_audio_effect", "切换音效预设，preset 为 Off/VocalBoost/BassBoost/Pop/Rock/Surround3D/Karaoke", mapOf("preset" to "string"), listOf("preset")))
                 .put(tool("seek_playback", "请求前台跳到当前音频的指定秒数", mapOf("seconds" to "number"), listOf("seconds")))
                 .put(tool("next_track", "请求前台播放队列下一首", emptyMap(), emptyList()))
                 .put(tool("previous_track", "请求前台播放队列上一首", emptyMap(), emptyList()))
@@ -1468,7 +1614,7 @@ class JvmMusicAssistant(
                 .put(tool("inspect_storage", "查看已登记下载占用与临时空间，不删除文件", emptyMap(), emptyList()))
                 .put(tool("search_sources", "直接查询已安装歌源，返回可下载的真实歌曲与来源ID", mapOf("query" to "string", "offset" to "integer", "limit" to "integer"), listOf("query")))
                 .put(tool("download_source", "下载 search_sources 返回的歌曲ID；自动排除MV、现场及试听片段", mapOf("source_id" to "string", "id" to "string", "playlist_id" to "string"), listOf("source_id", "id")))
-                .put(tool("search_library", "分页查询本地曲库，返回真实歌曲ID", mapOf("query" to "string", "offset" to "integer", "limit" to "integer"), listOf("query")))
+                .put(tool("search_library", "分页查询本地曲库，返回真实歌曲ID，支持按歌手或仅收藏筛选", mapOf("query" to "string", "artist" to "string", "favorite_only" to "boolean", "offset" to "integer", "limit" to "integer"), listOf("query")))
                 .put(tool("create_playlist", "创建歌单并返回ID", mapOf("name" to "string"), listOf("name")))
                 .put(tool("list_playlists", "默认只列歌单ID/名称/数量；提供playlist_id与offset读取指定歌单的30首成员", mapOf("playlist_id" to "string", "offset" to "integer"), emptyList()))
                 .put(tool("rename_playlist", "重命名自建歌单", mapOf("playlist_id" to "string", "name" to "string"), listOf("playlist_id", "name")))

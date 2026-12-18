@@ -141,6 +141,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -882,7 +883,18 @@ internal fun SettingsScreen(
         }
     }
     com.resonance.player.platform.ResonanceBackHandler(section != SettingsSection.Overview) { sectionName = SettingsSection.Overview.name }
-    ContinuousPageTransition(section, Modifier.fillMaxSize(), direction = { from, to -> if (to == SettingsSection.Overview || to.ordinal < from.ordinal) -1 else 1 }) { active ->
+    val sections = rememberSaveableStateHolder()
+    ContinuousPageTransition(
+        target = section,
+        modifier = Modifier.fillMaxSize(),
+        direction = { from, to -> if (to.ordinal < from.ordinal) -1 else 1 },
+        isParent = { from, to -> from == SettingsSection.Overview && to != SettingsSection.Overview },
+        swipePages = if (section != SettingsSection.Overview && tutorial?.step == null) {
+            listOf(SettingsSection.Overview, section)
+        } else emptyList(),
+        onSwipe = { sectionName = it.name },
+    ) { active ->
+    sections.SaveableStateProvider(active.name) {
     ToolPage(title = active.title, onBack = { if (active == SettingsSection.Overview) onBack() else sectionName = SettingsSection.Overview.name },
         compact = compact, backLabel = if (active == SettingsSection.Overview) "返回工具" else "返回设置") {
         if (active == SettingsSection.Overview) {
@@ -1005,6 +1017,7 @@ internal fun SettingsScreen(
 
         }
         Spacer(Modifier.height(24.dp))
+    }
     }
     }
 }
