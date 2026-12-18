@@ -1,4 +1,6 @@
-# 2026-12-12 — Resonance 详细开发说明：应用会话、原生播放与平台边界
+# 2026-12-18 — Resonance 详细开发说明：应用会话、原生播放与平台边界
+
+2026-12-18 0.7.1 / 71 三端构建与 GitHub 发布核对：显式升版至 `0.7.1 / 71`，将 `main` 快进对齐 `codex/release-0.7.0` 后提交 11-28 至 12-12 改动（`c4883f4`），完成本地 `desktopTest`（456 项 0 失败）、正式签名 Android APK 打包验签、Linux 便携包/DEB 打包与 `Xvfb` 启动检查，以及 GitHub Actions Windows 正式版（`50233635493`）与双端 CI（`50233609630`），并已发布 [GitHub v0.7.1](https://github.com/Leonard-china/Resonance/releases/tag/v0.7.1)；官网容器停机未推官网。详见第 12 节与[发布记录](changes/2026-12-18-01-publish-0.7.1-github-release.md)。
 
 2026-12-12 液态弹簧动效与平台分级液态玻璃核对（版本保持 `0.7.0 / 70`）：新增 `design/LiquidMotion.kt`、`design/LiquidGlass.kt` 与双端 `LiquidGlassPlatform.kt`，将底栏/分段/播放页三栏升级为双缘可拖起液滴指示器，按压反馈升级为非对称零重组弹簧 + 按钮偏拉跟随，迷你播放器接入竖向上拉展开、越界橡皮筋与底栏滞后退场，页面横滑与详情推入切换为承接松手速度的临界阻尼弹簧，浮层玻璃接入轻模糊镜面高光与 `Full / Blur / Flat` 三档降级（Linux 软件/无头自动 `Flat`），详见第 11 节与 [01 号记录](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md)。桌面 28 项定向原生回归与 Android Debug 编译通过。同日已重新构建 Android Release 试用包，核对了新增动效类及与上一版一致的正式证书，详见[02 号验包记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md)。真机覆盖安装与触控手感尚未实测。
 
@@ -26,7 +28,7 @@
 
 2026-11-02 当前质量进度：第一批双主题/统计保护/默认 WSS、第二批原生统计/偏好顺序/错误归属、第三批全链路加载与缓冲状态已实现，并完成 MuMu 帧率实测与 Windows 真实桌面可见窗口验收；当前证据见 [OPTIMIZATION_REPORT.md](OPTIMIZATION_REPORT.md) 和变更 01–07。公网中继已上线并通过双端原生复测；跨蜂窝网络真机、多人平权控制及 2 小时长时压力验收仍待后续环境具备。PRODUCT_AUDIT 保留修改前基线，下文历史发布结果不能替代当前验收。
 
-源码核对日期：2026-12-12（Asia/Shanghai，液态弹簧动效、双缘液滴指示器、手势续速与平台分级液态玻璃核对）；当前工作区版本号为 `version.properties` 设定的 **`0.7.0 / 70`**。最新核心业务重构与设备发布状态以上方对应日期记录为准，不以历史验证代替本次结果。
+源码核对日期：2026-12-18（Asia/Shanghai，0.7.1 / 71 三端构建与 GitHub 发布核对）；当前工作区版本号为 `version.properties` 设定的 **`0.7.1 / 71`**。最新核心业务重构与设备发布状态以上方对应日期记录为准，不以历史验证代替本次结果。
 
 不同 AI 接手时先读本页相关章节与变更记录，再读必要源码。每个独立功能/修复必须新增带日期和具体内容的文档，见 [协作流程](AI-WORKFLOW.md)。
 
@@ -467,6 +469,8 @@ ResonanceTheme/WeatherAppearance/AppearanceStorage 管理主题、天气和减�
 <a id="build"></a>
 
 ## 12. 构建、测试与发布
+
+2026-12-18 0.7.1 / 71 发布核对：基于 `c4883f4` 构建三端产物并发布至 [GitHub v0.7.1](https://github.com/Leonard-china/Resonance/releases/tag/v0.7.1)（Android 沿用正式证书，Linux 生成便携包与 DEB，Windows 由 `release-windows.yml` 生成 EXE），未修改本机桌面安装，官网容器停机未推官网；详情与实际 SHA-256 见[本次发布记录](changes/2026-12-18-01-publish-0.7.1-github-release.md)。
 
 2026-11-21 发布与本机安装核对。0.7.0 / 70 按用户确认的当前工作区功能集构建，Android 正式签名沿用旧证书，Windows 与 Linux 提供原生安装包。本机桌面入口已切换到 ~/.local/opt/resonance/0.7.0，原 0.6.12 安装保留。源码、产物校验与渠道验收见[本次发布记录](changes/2026-11-21-07-publish-0.7.0-and-update-desktop.md)。
 

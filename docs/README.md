@@ -1,6 +1,8 @@
-# 2026-12-12 — Resonance 文档入口与开发变更索引
+# 2026-12-18 — Resonance 文档入口与开发变更索引
 
-最新 Android 试用包已包含液态动效和玻璃材质，版本为 `0.7.0 / 70`。与 11 月 29 日试用包和公开版的正式签名证书一致，构建进程树峰值为 1.5 GiB。[交付文件与验包记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md)
+最新发布：2026-12-18 已公开 [GitHub v0.7.1](https://github.com/Leonard-china/Resonance/releases/tag/v0.7.1)（`0.7.1 / 71`，提交 `c4883f4`，设为 `latest`），包含液态弹簧动效与分级液态玻璃、连续跟手横滑与防闪烁修复、三态播放模式合并与耳机切歌修复、AI 助手配置与流式对话修复。Windows EXE（GitHub Actions）、Android 正式签名 APK 与 Linux 便携包/DEB（本机 2 GiB 限额构建）均已通过核验并上传；因官网容器已停机且用户确认停推，本次仅推 GitHub 未推官网。见[0.7.1 发布记录](changes/2026-12-18-01-publish-0.7.1-github-release.md)与[0.7.1 发布说明](RELEASE_NOTES-0.7.1.md)。
+
+前轮 Android 试用包已包含液态动效和玻璃材质，版本为 `0.7.0 / 70`。与 11 月 29 日试用包和公开版的正式签名证书一致，构建进程树峰值为 1.5 GiB。[交付文件与验包记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md)
 
 最新界面动效与液态玻璃升级（版本保持 `0.7.0 / 70`）：[液态弹簧动效体系、双缘液滴指示器、手势续速与平台分级液态玻璃材质](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md)。新增 `LiquidMotion` 弹簧令牌与橡皮筋/速度投射/体积守恒原语、双缘液滴指示器（底栏、曲库分段、播放页三栏胶囊，支持横向拖起吸附）、非对称零重组按压与按钮偏拉跟随、迷你播放器直接上拉展开与过拉橡皮筋、底栏滞后退场、`ContinuousPageTransition` 临界阻尼弹簧与松手速度承接，以及 `LiquidGlassTier` 平台分级轻透镜面玻璃材质（不新增第三方依赖）。桌面 28 项定向原生回归与 Android Debug 编译均在 2 GiB 限额下通过；真机手感、Windows 实测与可选边缘折射库（backdrop / haze-glass）待后续确认。
 
@@ -119,6 +121,8 @@ Android 本机测试包覆盖更新使用与原测试包同证书的独立 APK�
 | [组件/外部服务/凭据](THIRD_PARTY.md) | 新模型、B站、WorkManager/JNA、请求内容与加密/兼容 |
 | [项目使用说明](../README.md) | 用户入口与设置/推荐删除语义 |
 | [官网运行与 Ubuntu 部署](../website/README.md) | 响应式官网、匿名论坛、下载发布、邮箱订阅、作者后台及备份 |
+| [0.7.1 发布说明](RELEASE_NOTES-0.7.1.md) | 液态弹簧动效与玻璃材质、连续横滑切页、播放模式与蓝牙耳机/AI 助手修复三端正式版 |
+| [0.7.0 发布说明](RELEASE_NOTES-0.7.0.md) | 清岚浅深色主题与同步歌词直接校准三端正式版 |
 | [0.6.5 发布说明](RELEASE_NOTES-0.6.5.md) | 全新播放队列深度管理、下一首播放置顶、曲库即时排序筛选与双语歌词舞台双端正式版 |
 | [0.6.4 发布说明](RELEASE_NOTES-0.6.4.md) | Mineradio 沉浸音乐舞台、端到端加密双人一起听与自适应封面氛围双端正式版 |
 | [0.6.3 发布说明](RELEASE_NOTES-0.6.3.md) | 听歌时长统计、跨平台音效调校、取消Token限制与每日推荐未听保护双端正式版 |
@@ -143,6 +147,7 @@ Linux x86_64 原生桌面版新增 DEB 与免安装包；安装与平台差异�
 
 | 修改日期 | 主要修改 | 详细记录 |
 | --- | --- | --- |
+| 2026-12-18 | 升版至 0.7.1 (71)、合并推进 main、完成三端构建验证并发布 GitHub v0.7.1（官网停机未推） | [具体记录](changes/2026-12-18-01-publish-0.7.1-github-release.md) |
 | 2026-12-12 | 构建液态动效 Android Release 试用包，核对上一版签名、DEX 与构建内存 | [具体记录](changes/2026-12-12-02-android-liquid-motion-release-apk.md) |
 | 2026-12-12 | 升级液态弹簧动效、双缘液滴指示器、按压偏拉、迷你播放器上拉与橡皮筋、切页松手续速及平台分级液态玻璃材质 | [具体记录](changes/2026-12-12-01-liquid-motion-and-glass-upgrade.md) |
 | 2026-11-29 | 修复横滑切页时旧画面回跳和闪烁，构建同签名 Android Release 试用包 | [具体记录](changes/2026-11-29-03-fix-page-transition-flicker.md) |
